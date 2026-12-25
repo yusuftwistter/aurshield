@@ -1,6 +1,6 @@
 # Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
 pkgname=aurshield
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux"
 arch=('x86_64' 'aarch64')

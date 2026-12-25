@@ -9,6 +9,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
 [![Arch Linux & Derivatives](https://img.shields.io/badge/Arch%20Linux%20%26%20Derivatives-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![Status: Beta](https://img.shields.io/badge/Status-Beta-f59e0b.svg)](https://github.com/yusuftwistter/aurshield/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
@@ -16,6 +17,12 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **Beta Status (`v0.1.2`):** AurShield is currently in active **Beta**. All automated security tests (26/26) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+>
+> * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
+> * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
 
 ## Why AurShield?
 
@@ -33,7 +40,7 @@ On **Arch Linux** and all Arch-based (`pacman` / AUR) distributions, the primary
 <table>
   <tr>
     <td width="50%">
-      <strong>Antivirus Scanner (4 Modes + 1-Click Quarantine)</strong><br />
+      <strong>Antivirus Scanner (5 Modes + 1-Click Quarantine &amp; Manual Delete)</strong><br />
       <img src="docs/screenshots/antivirus.png" alt="Antivirus Scanner" />
     </td>
     <td width="50%">
@@ -150,9 +157,9 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.1.1-x86_64.AppImage
-  ./AurShield-0.1.1-x86_64.AppImage
-  # (Or run without fuse2: ./AurShield-0.1.1-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.1.2-x86_64.AppImage
+  ./AurShield-0.1.2-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.1.2-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -160,11 +167,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.1-x86_64-linux.tar.gz
-  cd aurshield-0.1.1-x86_64-linux
+  tar -xzf aurshield-0.1.2-x86_64-linux.tar.gz
+  cd aurshield-0.1.2-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.1-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.2-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: Arch `PKGBUILD` (Local / AUR-Ready Recipes)
 The repository ships 3 AUR-ready recipes (see [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md) to publish on `aur.archlinux.org`):
@@ -204,6 +211,7 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 ```bash
 sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
+> **Note:** The system-wide Pacman hook requires `aurshield` to be installed permanently (`.pkg.tar.zst`, AUR, or `install.sh`); installing a hook pointing to an ephemeral AppImage mount is blocked for safety.
 
 ---
 
@@ -227,6 +235,9 @@ aurshield install visual-studio-code-bin
 # Scan all pending AUR upgrades + diffs before running system upgrade
 aurshield upgrade
 
+# Build a local AUR package directory inside the networkless Linux sandbox
+aurshield sandbox ./pkg-dir
+
 # Machine-readable JSON output for scripts/CI
 aurshield scan --json paru-bin
 ```
@@ -239,11 +250,17 @@ aurshield av quick
 # Installed apps audit (AUR packages, 3rd-party repos, store caches, AppImages)
 aurshield av apps
 
+# Live memory & running process (/proc) scan (fileless memfd, deleted binaries, miners)
+aurshield av proc
+
 # Manual file or folder scan
 aurshield av path ~/Downloads
 
 # Full system scan
 aurshield av full
+
+# Update built-in 154K+ offline signature DB (no sudo required)
+aurshield update-db
 
 # Toggle background automatic scanning (systemd --user timer)
 aurshield av auto-enable --hours 24

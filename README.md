@@ -9,6 +9,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
 [![Arch Linux & Derivatives](https://img.shields.io/badge/Arch%20Linux%20%26%20Derivatives-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![Status: Beta](https://img.shields.io/badge/Status-Beta-f59e0b.svg)](https://github.com/yusuftwistter/aurshield/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
@@ -16,6 +17,12 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **Beta Aşamasında (`v0.1.2`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (26/26) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+>
+> * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
+> * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
 
 ## AurShield Nedir?
 
@@ -33,7 +40,7 @@
 <table>
   <tr>
     <td width="50%">
-      <strong>Virüs Taraması (4 Mod + Tek Tıkla Karantina)</strong><br />
+      <strong>Virüs Taraması (5 Mod + Tek Tıkla Karantina &amp; Manuel Silme)</strong><br />
       <img src="docs/screenshots/antivirus.png" alt="Virüs Taraması" />
     </td>
     <td width="50%">
@@ -150,9 +157,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.1.1-x86_64.AppImage
-  ./AurShield-0.1.1-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.1-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.1.2-x86_64.AppImage
+  ./AurShield-0.1.2-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.2-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -160,11 +167,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.1-x86_64-linux.tar.gz
-  cd aurshield-0.1.1-x86_64-linux
+  tar -xzf aurshield-0.1.2-x86_64-linux.tar.gz
+  cd aurshield-0.1.2-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.1-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.2-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: Arch `PKGBUILD` ile Yerel / AUR Kurulumu
 Depoda resmi AUR standartlarına hazır 3 paket tarifi yer alır (AUR'a yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md)):
@@ -204,6 +211,7 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 ```bash
 sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
+> **Not:** Sistem geneli Pacman kancası için `aurshield` ikilisinin sistemde kalıcı olarak kurulu olması (`.pkg.tar.zst`, AUR veya `install.sh`) gerekir; geçici AppImage bağlama yolundan kanca kurulması güvenlik nedeniyle engellenir.
 
 ---
 
@@ -227,6 +235,9 @@ aurshield install visual-studio-code-bin
 # Bekleyen tüm AUR güncellemelerini ve diff'lerini tarayıp sistemi yükselt
 aurshield upgrade
 
+# Bir AUR paket klasörünü ağsız/izole dahili Linux sandbox içinde derle
+aurshield sandbox ./paket-dizini
+
 # İngilizce veya JSON (CI/otomasyon) çıktısı
 aurshield scan --lang en paru-bin
 aurshield scan --json paru-bin
@@ -240,11 +251,17 @@ aurshield av quick
 # Kurulu tüm AUR uygulamaları, 3. parti depolar, mağaza önbellekleri ve AppImage'lar
 aurshield av apps
 
+# Canlı bellek ve çalışan süreç (/proc) taraması (fileless memfd, silinmiş ikililer, madenciler)
+aurshield av proc
+
 # Seçilen herhangi bir klasörü veya dosyayı manuel tara
 aurshield av path ~/Downloads
 
 # Tam sistem taraması
 aurshield av full
+
+# Yerleşik 154K+ imzalı çevrimdışı veritabanını güncelle (sudo gerektirmez)
+aurshield update-db
 
 # Otomatik arka plan taramasını aç/kapat (systemd --user timer)
 aurshield av auto-enable --hours 24
