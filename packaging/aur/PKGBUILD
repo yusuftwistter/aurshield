@@ -7,6 +7,7 @@ pkgdesc="Arch Linux & Arch-based distros antivirus, AUR supply-chain scanner, an
 arch=('x86_64' 'aarch64')
 url="https://github.com/yusuftwistter/aurshield"
 license=('MIT')
+options=('!lto')
 makedepends=('cargo' 'git' 'gtk3' 'webkit2gtk-4.1' 'librsvg' 'pkgconf')
 source=("git+https://github.com/yusuftwistter/aurshield.git")
 sha256sums=('SKIP')

@@ -130,10 +130,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          if gh release view "$GITHUB_REF_NAME" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber -R "${{ github.repository }}"
           else
             gh release create "$GITHUB_REF_NAME" release-assets/* \
+              -R "${{ github.repository }}" \
               --title "AurShield $GITHUB_REF_NAME — Arch Linux Antivirus & AUR Shield" \
               --generate-notes
           fi
