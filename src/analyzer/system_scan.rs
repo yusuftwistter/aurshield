@@ -252,7 +252,9 @@ fn scan_installed_apps(state: &mut ScanState) {
     // 1. Installed foreign/AUR packages on Arch/CachyOS via `pacman -Qm`
     if let Ok(output) = Command::new("pacman").arg("-Qm").output() {
         if output.status.success() {
-            state.locations.push("pacman -Qm (Kurulu AUR Paketleri)".to_string());
+            state
+                .locations
+                .push("pacman -Qm (Kurulu AUR Paketleri)".to_string());
             let foreign_pkgs: Vec<String> = String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .filter_map(|line| line.split_whitespace().next())
@@ -267,7 +269,6 @@ fn scan_installed_apps(state: &mut ScanState) {
                         for info in infos {
                             let rep_findings = analyze_reputation(&info);
                             for mut f in rep_findings {
-                                // Only surface high/critical or typosquatting/orphan alerts during bulk installed-app audit
                                 if f.severity >= Severity::Medium {
                                     f.file = Some(format!("AUR: {}", info.name));
                                     if !state.settings.typosquatting_protection
@@ -285,18 +286,81 @@ fn scan_installed_apps(state: &mut ScanState) {
         }
     }
 
-    // 2. Local user binaries, desktop shortcuts & AUR build caches
+    // 2. Audit 3rd-party pacman repositories in /etc/pacman.conf (e.g., Chaotic-AUR, archlinuxcn)
+    let third_party = crate::integration::stores::load_third_party_repos();
+    for repo in &third_party {
+        state
+            .locations
+            .push(format!("/etc/pacman.conf [{}]", repo.name));
+        if repo.signature_disabled {
+            state.findings.push(Finding {
+                rule_id: "AV006".to_string(),
+                severity: Severity::High,
+                category: Category::Integrity,
+                title_tr: format!(
+                    "3. parti depoda imza doğrulaması kapalı: [{}]",
+                    repo.name
+                ),
+                title_en: format!(
+                    "Package signature verification disabled on 3rd-party repo: [{}]",
+                    repo.name
+                ),
+                explanation_tr: format!(
+                    "/etc/pacman.conf içindeki [{}] deposunda SigLevel '{}' olarak ayarlanmış. İmzasız paketler kötü amaçlı değişikliklere açıktır.",
+                    repo.name,
+                    repo.sig_level.as_deref().unwrap_or("Never")
+                ),
+                explanation_en: format!(
+                    "3rd-party repo [{}] in /etc/pacman.conf disables signature checks ({}). Unsigned packages can be tampered with.",
+                    repo.name,
+                    repo.sig_level.as_deref().unwrap_or("Never")
+                ),
+                file: Some("/etc/pacman.conf".to_string()),
+                line: None,
+                snippet: Some(format!(
+                    "[{}] SigLevel = {}",
+                    repo.name,
+                    repo.sig_level.as_deref().unwrap_or("Never")
+                )),
+                points: 35,
+            });
+        }
+
+        // Count installed packages coming from this 3rd-party repo (e.g. Chaotic-AUR)
+        if let Ok(out) = Command::new("pacman").args(["-Sl", &repo.name]).output() {
+            if out.status.success() {
+                let installed_count = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| l.contains("[installed"))
+                    .count();
+                state.apps_checked += installed_count;
+            }
+        }
+    }
+
+    // 3. Community app store caches (Pamac, Octopi, Bauh, Pikaur, Trizen, Aura, paru, yay, pacman)
+    //    + user local binaries, desktop shortcuts, and AppImage folders
     let mut dirs_to_scan = vec![PathBuf::from("/usr/local/bin")];
     if let Ok(home) = env::var("HOME") {
         let h = PathBuf::from(home);
         dirs_to_scan.push(h.join(".local/bin"));
         dirs_to_scan.push(h.join(".local/share/applications"));
-        dirs_to_scan.push(h.join(".cache/paru/clone"));
-        dirs_to_scan.push(h.join(".cache/yay"));
+        dirs_to_scan.push(h.join("Applications"));
+        dirs_to_scan.push(h.join("AppImages"));
+        dirs_to_scan.push(h.join("Downloads"));
+        dirs_to_scan.push(h.join("İndirilenler"));
     }
 
+    for cache_dir in crate::integration::stores::all_store_cache_dirs() {
+        // Avoid scanning the entire /var/cache/pacman/pkg blindly unless small; store build dirs are scanned directly
+        if cache_dir != Path::new("/var/cache/pacman/pkg") {
+            dirs_to_scan.push(cache_dir);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
     for dir in dirs_to_scan {
-        if dir.is_dir() {
+        if dir.is_dir() && seen.insert(dir.clone()) {
             state.locations.push(dir.display().to_string());
             walk_and_scan_with_limit(state, &dir, 0, 3);
         }
@@ -352,13 +416,20 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         return;
     };
     let size = meta.len();
-    if size == 0 || size > MAX_ELF_FILE_BYTES {
+    if size == 0 {
+        return;
+    }
+
+    let display_path = path.display().to_string();
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let is_appimage = fname.to_ascii_lowercase().ends_with(".appimage");
+
+    // Cap regular ELF files at 16 MiB, AppImages stream-read first 32 MiB
+    if !is_appimage && size > MAX_ELF_FILE_BYTES {
         return;
     }
 
     state.files_scanned += 1;
-    let display_path = path.display().to_string();
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
     // 1. Arch/CachyOS package archive (.pkg.tar.zst)
     if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
@@ -371,7 +442,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         return;
     }
 
-    // Read small header to distinguish ELF binary vs text/script
+    // Read small header to distinguish ELF binary / AppImage vs text/script
     let Ok(mut file) = File::open(path) else {
         return;
     };
@@ -381,19 +452,30 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         return;
     }
 
-    // 2. ELF Executable inspection
-    if n >= 4 && header == *b"\x7fELF" {
-        if let Ok(bytes) = fs::read(path) {
+    // 2. ELF Executable & AppImage inspection (un-sandboxed Linux executables)
+    if (n >= 4 && header == *b"\x7fELF") || is_appimage {
+        let max_read = if is_appimage {
+            32 * 1024 * 1024
+        } else {
+            MAX_ELF_FILE_BYTES
+        };
+        let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
+        bytes.extend_from_slice(&header[..n]);
+        let mut limited = file.take(max_read.saturating_sub(n as u64));
+        if limited.read_to_end(&mut bytes).is_ok() {
             scan_elf_standalone(state, &display_path, &bytes);
             if state.settings.yara_enabled {
-                state.findings.extend(scan_bytes_with_yara(&display_path, &bytes));
+                state
+                    .findings
+                    .extend(scan_bytes_with_yara(&display_path, &bytes));
             }
         }
         return;
     }
 
     // 3. Text / Script / Desktop Entry / Service file inspection
-    let is_script_like = is_scannable_text_name(fname) || (n >= 2 && header[0] == b'#' && header[1] == b'!');
+    let is_script_like =
+        is_scannable_text_name(fname) || (n >= 2 && header[0] == b'#' && header[1] == b'!');
     if is_script_like && size <= MAX_TEXT_FILE_BYTES {
         if let Ok(content) = fs::read_to_string(path) {
             let is_install = fname.ends_with(".install");

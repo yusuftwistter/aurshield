@@ -29,8 +29,8 @@ pub fn detect_aur_helper(preferred: Option<&str>) -> Result<String, WrapperError
         return Err(WrapperError::NoHelperFound);
     }
 
-    // CachyOS ships paru by default; fall back to yay.
-    for candidate in ["paru", "yay"] {
+    // CachyOS ships paru by default; fall back to yay, pikaur, trizen.
+    for candidate in ["paru", "yay", "pikaur", "trizen"] {
         if command_exists(candidate) {
             return Ok(candidate.to_string());
         }

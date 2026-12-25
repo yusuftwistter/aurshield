@@ -43,6 +43,8 @@ struct PendingUpdateDto {
 struct SystemStatusDto {
     distro: String,
     detected_helper: Option<String>,
+    detected_stores: Vec<String>,
+    third_party_repos: Vec<aurshield::integration::stores::ThirdPartyRepo>,
     hook_installed: bool,
     hook_path: String,
 }
@@ -206,12 +208,16 @@ async fn list_pending_updates_cmd(helper: Option<String>) -> Result<Vec<PendingU
 fn get_system_status_cmd() -> SystemStatusDto {
     let distro = read_distro_name();
     let detected_helper = detect_aur_helper(None).ok();
+    let detected_stores = aurshield::integration::stores::detect_installed_stores();
+    let third_party_repos = aurshield::integration::stores::load_third_party_repos();
     let hook_path = "/etc/pacman.d/hooks/00-aurshield.hook".to_string();
     let hook_installed = Path::new(&hook_path).exists();
 
     SystemStatusDto {
         distro,
         detected_helper,
+        detected_stores,
+        third_party_repos,
         hook_installed,
         hook_path,
     }

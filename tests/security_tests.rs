@@ -351,4 +351,66 @@ fn systemd_autoscan_unit_generation_is_valid() {
     assert!(tmr.contains("OnUnitActiveSec=12h"));
 }
 
+#[test]
+fn community_stores_and_third_party_repos_are_detected() {
+    use aurshield::integration::stores::{all_store_cache_dirs, parse_third_party_repos};
+
+    let dirs: Vec<String> = all_store_cache_dirs()
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    assert!(dirs.iter().any(|d| d.contains("pamac-build")));
+    assert!(dirs.iter().any(|d| d.contains("octopi")));
+    assert!(dirs.iter().any(|d| d.contains("bauh")));
+    assert!(dirs.iter().any(|d| d.contains("pikaur")));
+    assert!(dirs.iter().any(|d| d.contains("trizen")));
+    assert!(dirs.iter().any(|d| d.contains("/var/cache/pacman/pkg")));
+
+    let conf = r#"
+[options]
+HoldPkg = pacman glibc
+
+[cachyos-v3]
+Include = /etc/pacman.d/cachyos-v3-mirrorlist
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[chaotic-aur]
+SigLevel = Required DatabaseOptional
+Include = /etc/pacman.d/chaotic-mirrorlist
+
+[sketchy-custom]
+SigLevel = Never
+Server = https://random.invalid/$arch
+"#;
+    let repos = parse_third_party_repos(conf);
+    assert_eq!(repos.len(), 2);
+    assert_eq!(repos[0].name, "chaotic-aur");
+    assert!(!repos[0].signature_disabled);
+    assert_eq!(repos[1].name, "sketchy-custom");
+    assert!(repos[1].signature_disabled);
+}
+
+#[test]
+fn antivirus_scans_unsandboxed_appimage_binaries() {
+    use aurshield::analyzer::system_scan::{run_system_scan, AvScanMode};
+    use aurshield::settings::AppSettings;
+    use std::io::Write;
+
+    let tmp = TempDir::new().unwrap();
+    let appimage = tmp.path().join("CoolEditor-x86_64.AppImage");
+    let mut f = File::create(&appimage).unwrap();
+    f.write_all(b"\x7fELF\x02\x01\x01\x00").unwrap();
+    f.write_all(&[0u8; 64]).unwrap();
+    f.write_all(b"Google/Chrome ... Local State ... Login Data").unwrap();
+
+    let report = run_system_scan(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &AppSettings::default(),
+    );
+    assert!(report.findings.iter().any(|x| x.rule_id == "AV005"));
+}
+
+
 

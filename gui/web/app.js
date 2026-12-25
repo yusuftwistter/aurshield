@@ -48,7 +48,8 @@ const I18N = {
     modeQuickTitle: 'Hızlı Sistem Taraması',
     modeQuickDesc: 'Başlangıç betikleri, cron görevleri, rootkit kütüphaneleri, /tmp ve İndirilenler klasörünü saniyeler içinde tarar.',
     modeAppsTitle: 'Kurulu Uygulama Taraması',
-    modeAppsDesc: 'Bilgisayarınızda kurulu tüm AUR paketlerini, yerel programları ve masaüstü kısayollarını (.desktop) denetler.',
+    modeAppsDesc: 'Kurulu AUR paketlerini, 3. parti depoları (Chaotic-AUR), Pamac/Octopi/Bauh önbelleklerini, AppImage dosyalarını ve kısayolları denetler.',
+    protectedStoresTitle: 'Korunan Mağazalar & Topluluk Kaynakları',
     modeManualTitle: 'Manuel Klasör / Dosya Taraması',
     modeManualDesc: 'İndirdiğiniz bir dosyayı, USB belleği veya seçtiğiniz herhangi bir klasörü derinlemesine tarar.',
     modeFullTitle: 'Tam Sistem Taraması',
@@ -161,7 +162,8 @@ const I18N = {
     modeQuickTitle: 'Quick System Scan',
     modeQuickDesc: 'Scans startup scripts, cron jobs, LD_PRELOAD rootkits, /tmp, and Downloads in seconds.',
     modeAppsTitle: 'Installed Apps Scan',
-    modeAppsDesc: 'Audits all installed AUR packages, local binaries, and .desktop shortcuts.',
+    modeAppsDesc: 'Audits installed AUR packages, 3rd-party repos (Chaotic-AUR), Pamac/Octopi/Bauh caches, AppImages, and shortcuts.',
+    protectedStoresTitle: 'Protected App Stores & Community Sources',
     modeManualTitle: 'Manual Folder / File Scan',
     modeManualDesc: 'Deeply scans any downloaded file, USB drive, or custom folder you choose.',
     modeFullTitle: 'Full System Scan',
@@ -844,6 +846,17 @@ async function init() {
     document.getElementById('kpi-distro-val').textContent = status.distro;
     document.getElementById('kpi-helper-note').textContent = `${helper} hazır`;
     document.getElementById('sidebar-status-sub').textContent = `${status.distro} · ${helper}`;
+
+    const chipBox = document.getElementById('detected-stores-chips');
+    if (chipBox) {
+      const storeBadges = (status.detected_stores || []).map(
+        s => `<span class="badge badge-safe">✓ ${escapeHtml(s)}</span>`
+      );
+      const repoBadges = (status.third_party_repos || []).map(r =>
+        `<span class="badge ${r.signature_disabled ? 'badge-warn' : 'badge-info'}">${r.signature_disabled ? '! ' : ''}[${escapeHtml(r.name)}]</span>`
+      );
+      chipBox.innerHTML = [...storeBadges, ...repoBadges].join('');
+    }
 
     const dot = document.getElementById('sidebar-dot');
     const kpiHook = document.getElementById('kpi-hook-val');

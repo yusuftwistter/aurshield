@@ -2,7 +2,6 @@ use crate::analyzer::scan_local_path;
 use crate::model::{Language, Severity};
 use crate::report::terminal::print_report;
 use colored::*;
-use std::env;
 use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
@@ -37,7 +36,7 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
         return 0;
     }
 
-    let search_dirs = default_cache_dirs();
+    let search_dirs = crate::integration::stores::all_store_cache_dirs();
     let mut blocked = false;
 
     for pkg in &targets {
@@ -71,22 +70,6 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
     } else {
         0
     }
-}
-
-fn default_cache_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(sudo_user) = env::var("SUDO_USER") {
-        let user_home = PathBuf::from("/home").join(sudo_user);
-        dirs.push(user_home.join(".cache/paru/clone"));
-        dirs.push(user_home.join(".cache/yay"));
-    }
-    if let Ok(home) = env::var("HOME") {
-        let home_path = PathBuf::from(home);
-        dirs.push(home_path.join(".cache/paru/clone"));
-        dirs.push(home_path.join(".cache/yay"));
-    }
-    dirs.push(PathBuf::from("/var/cache/pacman/pkg"));
-    dirs
 }
 
 fn find_cached_artifact(pkg: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
