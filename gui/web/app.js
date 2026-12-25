@@ -119,7 +119,15 @@ const I18N = {
     setTypo: 'Sahte / Taklit Uygulama Koruması',
     setTypoDesc: 'Popüler programların adını taklit eden zararlı paketleri tespit edip uyarır.',
     setYara: 'YARA Zararlı İmza Motoru',
-    setYaraDesc: 'Yerleşik ve özel (~/.config/aurshield/rules/*.yar) zararlı yazılım imzalarını tarar.',
+    setYaraDesc: '14 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.',
+    setClamav: 'Yerleşik Virüs İmza Veritabanı & ClamAV',
+    setClamavDesc: 'Ek yazılım gerekmeden yerleşik SHA-256 / C2 IP / zararlı alan adı imzalarını çevrimdışı tarar (ClamAV kuruluysa ek katman olarak çalışır).',
+    updateDbBtn: 'İmzaları Güncelle',
+    setProc: 'Canlı Bellek & Çalışan Süreç Taraması (/proc)',
+    setProcDesc: "RAM'de çalışan fileless (memfd) zararlıları, kendini silen süreçleri ve LD_PRELOAD enjeksiyonlarını yakalar.",
+    setSandbox: "İzole Derleme Sandbox'ı (Dahili Rust / bubblewrap)",
+    setSandboxDesc: 'Ek paket gerekmeden yerleşik Linux namespace sandbox ile AUR paketlerini ağsız ve $HOME gizli olarak derler.',
+    scanProcsBtn: 'Bellek & Süreçleri Tara',
     setIntel: 'MalwareBazaar / VirusTotal Hash Kontrolü',
     setIntelDesc: 'İndirilen dosyaların SHA-256 özetlerini küresel tehdit veritabanlarıyla karşılaştırır.',
     setStrictness: 'Koruma Hassasiyeti',
@@ -244,7 +252,15 @@ const I18N = {
     setTypo: 'Fake / Lookalike App Protection',
     setTypoDesc: 'Warns you when a package mimics the name of a popular app.',
     setYara: 'YARA Signature Engine',
-    setYaraDesc: 'Scans built-in and custom (~/.config/aurshield/rules/*.yar) malware rules.',
+    setYaraDesc: 'Scans 14 built-in Linux malware rules + custom (~/.config/aurshield/rules/*.yar) rules.',
+    setClamav: 'Built-in Malware Signature DB & ClamAV',
+    setClamavDesc: 'Scans offline SHA-256, C2 IP, and malicious domain feeds with zero extra packages (ClamAV acts as an optional bonus layer if installed).',
+    updateDbBtn: 'Update Signatures',
+    setProc: 'Live Memory & Running Process Audit (/proc)',
+    setProcDesc: 'Catches fileless memfd payloads, deleted binaries running from RAM, and injected LD_PRELOAD.',
+    setSandbox: 'Isolated Build Sandbox (Built-in Rust / bubblewrap)',
+    setSandboxDesc: 'Builds AUR packages offline with an isolated $HOME via built-in Linux namespaces — no external package required.',
+    scanProcsBtn: 'Scan Memory & Processes',
     setIntel: 'MalwareBazaar / VirusTotal Hash Check',
     setIntelDesc: 'Checks downloaded file SHA-256 digests against global threat feeds.',
     setStrictness: 'Protection Sensitivity',
@@ -1008,20 +1024,41 @@ async function init() {
         `<span class="badge ${r.signature_disabled ? 'badge-warn' : 'badge-info'}">${r.signature_disabled ? '! ' : ''}[${escapeHtml(r.name)}]</span>`
       );
       const engineBadges = [];
+      const sig = status.sig_db_status;
+      if (sig) {
+        const totalIocs = (sig.hash_count || 0) + (sig.bad_ip_count || 0) + (sig.bad_domain_count || 0);
+        engineBadges.push(`<span class="badge badge-safe">✓ ${lang === 'tr' ? 'İmza DB' : 'Sig DB'} (${totalIocs})</span>`);
+      }
       if (status.yara_rule_count) {
         engineBadges.push(`<span class="badge badge-info">YARA (${status.yara_rule_count})</span>`);
       }
       if (status.clamav_status?.database_ready) {
         engineBadges.push(`<span class="badge badge-safe">✓ ClamAV 8M+</span>`);
       }
-      if (status.bwrap_available) {
-        engineBadges.push(`<span class="badge badge-safe">✓ Sandbox</span>`);
+      if (status.sandbox_backend || status.bwrap_available) {
+        const sbLabel = status.bwrap_available
+          ? '✓ Sandbox (bwrap)'
+          : (lang === 'tr' ? '✓ Dahili Sandbox' : '✓ Built-in Sandbox');
+        engineBadges.push(`<span class="badge badge-safe">${sbLabel}</span>`);
       }
       chipBox.innerHTML = [...storeBadges, ...repoBadges, ...engineBadges].join('');
     }
     const clamDesc = document.getElementById('clamav-status-desc');
-    if (clamDesc && status.clamav_status?.message) {
-      clamDesc.textContent = status.clamav_status.message;
+    if (clamDesc && status.sig_db_status) {
+      const s = status.sig_db_status;
+      const builtInMsg = lang === 'tr'
+        ? `Yerleşik İmza DB: ${s.hash_count} SHA-256, ${s.bad_ip_count} C2 IP, ${s.bad_domain_count} zararlı alan adı${s.last_updated ? ` (Güncelleme: ${s.last_updated})` : ' (İlk güncelleme için butona tıklayın)'}.`
+        : `Built-in Sig DB: ${s.hash_count} SHA-256, ${s.bad_ip_count} C2 IPs, ${s.bad_domain_count} bad domains${s.last_updated ? ` (Updated: ${s.last_updated})` : ''}.`;
+      const clamExtra = status.clamav_status?.installed
+        ? ` · ClamAV: ${status.clamav_status.message}`
+        : (lang === 'tr' ? ' · Ek yazılım gerekmez (ClamAV isteğe bağlı).' : ' · Zero extra packages required (ClamAV optional).');
+      clamDesc.textContent = builtInMsg + clamExtra;
+    }
+    const sbDesc = document.getElementById('sandbox-status-desc');
+    if (sbDesc && status.sandbox_backend) {
+      sbDesc.textContent = lang === 'tr'
+        ? `Aktif motor: ${status.sandbox_backend} — AUR paketlerini ağsız ve ~/.ssh gizli şekilde derler (ek paket gerekmez).`
+        : `Active engine: ${status.sandbox_backend} — builds AUR packages offline with isolated $HOME (no extra package required).`;
     }
 
     const dot = document.getElementById('sidebar-dot');

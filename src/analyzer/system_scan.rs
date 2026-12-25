@@ -468,6 +468,16 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
 
     state.files_scanned += 1;
 
+    // 0. Embedded offline SHA-256 signature DB check (EICAR + MalwareBazaar feed, zero ClamAV needed)
+    if size <= 32 * 1024 * 1024 {
+        if let Ok(hash) = crate::analyzer::threat_intel::sha256_file(path) {
+            if let Some(hit) = crate::analyzer::sig_db::check_file_hash_local(&display_path, &hash)
+            {
+                state.findings.push(hit);
+            }
+        }
+    }
+
     // 1. Arch/CachyOS package archive (.pkg.tar.zst)
     if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
         if let Ok((_entries, mut found)) = analyze_package_archive(path) {
@@ -507,6 +517,12 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
                     state.findings.push(f);
                 }
             }
+            state
+                .findings
+                .extend(crate::analyzer::sig_db::check_text_iocs_local(
+                    &display_path,
+                    &String::from_utf8_lossy(&bytes),
+                ));
             if state.settings.yara_enabled {
                 state
                     .findings
@@ -523,6 +539,10 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         if let Ok(content) = fs::read_to_string(path) {
             let is_install = fname.ends_with(".install");
             let mut found = scan_script_content(&display_path, &content, is_install);
+            found.extend(crate::analyzer::sig_db::check_text_iocs_local(
+                &display_path,
+                &content,
+            ));
             if fname.ends_with(".desktop") {
                 found.extend(scan_desktop_entry(&display_path, &content));
             }

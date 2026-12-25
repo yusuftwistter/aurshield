@@ -146,10 +146,10 @@ enum Commands {
         action: QuarantineAction,
     },
 
-    /// ClamAV virüs veritabanını (8M+ imza) ve YARA kurallarını günceller
+    /// Yerleşik virüs imza veritabanını (MalwareBazaar/Feodo/URLhaus) ve varsa ClamAV'ı günceller
     UpdateDb,
 
-    /// Yerel bir AUR paketini ağsız ve $HOME gizli bubblewrap sandbox içinde derler
+    /// Yerel bir AUR paketini ağsız ve $HOME gizli izole ortamda (Dahili Rust Sandbox veya bwrap) derler
     Sandbox {
         /// PKGBUILD içeren yerel paket klasörü
         pkg_dir: String,
@@ -542,10 +542,27 @@ fn main() {
         }
 
         Commands::UpdateDb => {
-            match aurshield::analyzer::clamav::update_clamav_database(false) {
-                Ok(msg) => println!("{} {msg}", "[GÜNCELLEME]".green().bold()),
+            println!(
+                "{} Yerleşik virüs imza veritabanı güncelleniyor (MalwareBazaar + Feodo C2 + URLhaus)...",
+                "[İMZA DB]".cyan().bold()
+            );
+            match aurshield::analyzer::sig_db::update_local_signature_db() {
+                Ok(st) => println!(
+                    "{} Yerleşik imza veritabanı güncel: {} SHA-256 hash, {} zararlı C2 IP, {} zararlı alan adı ({}).",
+                    "[İMZA DB]".green().bold(),
+                    st.hash_count,
+                    st.bad_ip_count,
+                    st.bad_domain_count,
+                    st.db_dir
+                ),
                 Err(e) => {
-                    eprintln!("{} {e}", "[UYARI]".yellow().bold());
+                    eprintln!("{} Yerleşik imza güncellenemedi: {e}", "[UYARI]".yellow().bold());
+                }
+            }
+            if aurshield::analyzer::clamav::get_clamav_status().installed {
+                match aurshield::analyzer::clamav::update_clamav_database(false) {
+                    Ok(msg) => println!("{} {msg}", "[CLAMAV]".green().bold()),
+                    Err(e) => eprintln!("{} {e}", "[CLAMAV]".yellow().bold()),
                 }
             }
             let yara_count = aurshield::analyzer::yara_rules::load_all_rules().len();
@@ -557,14 +574,15 @@ fn main() {
         }
 
         Commands::Sandbox { pkg_dir } => {
+            let backend = aurshield::integration::sandbox::sandbox_backend_name();
             println!(
-                "{} '{}' ağsız ve $HOME gizli bubblewrap sandbox içinde derleniyor...",
+                "{} '{}' ağsız ve $HOME gizli izole ortamda ({backend}) derleniyor...",
                 "[SANDBOX]".cyan().bold(),
                 pkg_dir
             );
             match aurshield::integration::sandbox::run_sandboxed_makepkg(Path::new(&pkg_dir)) {
                 Ok(()) => println!(
-                    "{} İzole derleme başarıyla tamamlandı.",
+                    "{} İzole derleme başarıyla tamamlandı ({backend}).",
                     "[SANDBOX]".green().bold()
                 ),
                 Err(e) => {

@@ -556,12 +556,12 @@ prepare() {
 
           <div class="setting-row">
             <div>
-              <h3 class="setting-title" data-i18n="setClamav">ClamAV Virüs Motoru (8M+ İmza)</h3>
-              <p id="clamav-status-desc" class="setting-desc" data-i18n="setClamavDesc">Derlenmiş ELF ikilileri, .pkg.tar.zst paketleri ve AppImage dosyalarını ClamAV ile tarar.</p>
+              <h3 class="setting-title" data-i18n="setClamav">Yerleşik Virüs İmza Veritabanı &amp; ClamAV</h3>
+              <p id="clamav-status-desc" class="setting-desc" data-i18n="setClamavDesc">Ek yazılım gerekmeden yerleşik SHA-256 / C2 IP / zararlı alan adı imzalarını çevrimdışı tarar (ClamAV kuruluysa ek katman olarak çalışır).</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button id="update-db-btn" type="button" class="btn btn-sm" data-i18n="updateDbBtn">İmzaları Güncelle</button>
-              <input id="opt-clamav" type="checkbox" class="toggle-pill" checked aria-label="ClamAV motoru" />
+              <input id="opt-clamav" type="checkbox" class="toggle-pill" checked aria-label="İmza ve ClamAV motoru" />
             </div>
           </div>
 
@@ -575,10 +575,10 @@ prepare() {
 
           <div class="setting-row">
             <div>
-              <h3 class="setting-title" data-i18n="setSandbox">bubblewrap İzole Derleme Sandbox'ı</h3>
-              <p class="setting-desc" data-i18n="setSandboxDesc">AUR paketlerini ağsız (--unshare-net) ve ~/.ssh / tarayıcı şifreleri gizli şekilde izole derler.</p>
+              <h3 class="setting-title" data-i18n="setSandbox">İzole Derleme Sandbox'ı (Dahili Rust / bubblewrap)</h3>
+              <p id="sandbox-status-desc" class="setting-desc" data-i18n="setSandboxDesc">Ek paket gerekmeden yerleşik Linux namespace sandbox ile AUR paketlerini ağsız ve $HOME gizli olarak derler.</p>
             </div>
-            <input id="opt-sandbox" type="checkbox" class="toggle-pill" aria-label="bubblewrap sandbox" />
+            <input id="opt-sandbox" type="checkbox" class="toggle-pill" aria-label="İzole derleme sandbox" />
           </div>
 
           <div class="setting-row">

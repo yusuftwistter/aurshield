@@ -45,8 +45,10 @@ struct SystemStatusDto {
     detected_helper: Option<String>,
     detected_stores: Vec<String>,
     third_party_repos: Vec<aurshield::integration::stores::ThirdPartyRepo>,
+    sig_db_status: aurshield::analyzer::sig_db::LocalSigDbStatus,
     clamav_status: aurshield::analyzer::clamav::ClamAvStatus,
     bwrap_available: bool,
+    sandbox_backend: String,
     yara_rule_count: usize,
     hook_installed: bool,
     hook_path: String,
@@ -213,8 +215,10 @@ fn get_system_status_cmd() -> SystemStatusDto {
     let detected_helper = detect_aur_helper(None).ok();
     let detected_stores = aurshield::integration::stores::detect_installed_stores();
     let third_party_repos = aurshield::integration::stores::load_third_party_repos();
+    let sig_db_status = aurshield::analyzer::sig_db::get_local_sig_db_status();
     let clamav_status = aurshield::analyzer::clamav::get_clamav_status();
     let bwrap_available = aurshield::integration::sandbox::is_bubblewrap_available();
+    let sandbox_backend = aurshield::integration::sandbox::sandbox_backend_name().to_string();
     let yara_rule_count = aurshield::analyzer::yara_rules::load_all_rules().len();
     let hook_path = "/etc/pacman.d/hooks/00-aurshield.hook".to_string();
     let hook_installed = Path::new(&hook_path).exists();
@@ -224,8 +228,10 @@ fn get_system_status_cmd() -> SystemStatusDto {
         detected_helper,
         detected_stores,
         third_party_repos,
+        sig_db_status,
         clamav_status,
         bwrap_available,
+        sandbox_backend,
         yara_rule_count,
         hook_installed,
         hook_path,
@@ -430,10 +436,17 @@ fn test_notification_cmd() -> bool {
 async fn update_virus_db_cmd() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let yara_count = aurshield::analyzer::yara_rules::load_all_rules().len();
-        match aurshield::analyzer::clamav::update_clamav_database(true) {
-            Ok(msg) => Ok(format!("{msg} ({yara_count} YARA kuralı aktif)")),
-            Err(e) => Err(format!("{e} ({yara_count} YARA kuralı aktif)")),
+        let local_st = aurshield::analyzer::sig_db::update_local_signature_db()?;
+        let mut msg = format!(
+            "Yerleşik İmza DB güncellendi: {} SHA-256, {} C2 IP, {} zararlı alan adı + {} YARA kuralı",
+            local_st.hash_count, local_st.bad_ip_count, local_st.bad_domain_count, yara_count
+        );
+        if aurshield::analyzer::clamav::get_clamav_status().installed {
+            if let Ok(clam_msg) = aurshield::analyzer::clamav::update_clamav_database(true) {
+                msg.push_str(&format!(" · {clam_msg}"));
+            }
         }
+        Ok(msg)
     })
     .await
     .map_err(|e| format!("Veritabanı güncelleme hatası: {e}"))?

@@ -124,12 +124,15 @@ flowchart LR
 | **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
 | **`AS501` – `AS507`** | Derlenmiş `.pkg.tar.zst` arşivinde `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bitleri, ELF ikililerinde madenci (`xmrig`/`stratum+tcp://`) ve tarayıcı şifre hırsızı izleri |
 | **`AV001` – `AV006`** | Sistemde aktif `/etc/ld.so.preload` rootkit kontrolü, zararlı `.desktop` `Exec=` kısayolları, ELF/AppImage madenci ve infostealer taraması, `/etc/pacman.conf` üzerinde `SigLevel = Never` olan 3. parti depolar |
+| **`SIG001` – `SIG003` (Yerleşik İmza DB)** | **Ek yazılım gerekmeden** çalışan saf Rust çevrimdışı imza veritabanı (`~/.local/share/aurshield/db/`): MalwareBazaar SHA-256 hash'leri, Feodo Tracker C2 IP'leri, URLhaus zararlı alan adları ve EICAR test imzası (`aurshield update-db` ile sudo'suz güncellenir) |
 | **`YARA001` – `YARA014` + Özel** | Komut geçmişi silici, user `systemd` arka kapısı, `insmod` rootkit, pano kripto-clipper, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` arka kapısı, Discord/Telegram token hırsızı, ransomware, script ters kabukları, sahte `sudo` parola avcısı, C2 beacon + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Derin ELF ikili analizi: UPX + yüksek Shannon entropisi (şifreli zero-day ikililer), `memfd_create`/`fexecve` fileless yürütme, gömülü genel IPv4 C2 adresleri |
 | **`PROC001` – `PROC006`** | Canlı `/proc` bellek & çalışan süreç denetimi: RAM'den çalışan `memfd:` süreçler, kendini silen `/tmp` ikilileri, aktif kripto madencileri/ters kabuklar, enjekte `LD_PRELOAD` |
-| **`CLAM001` (ClamAV 8M+)** | Sistemde ClamAV (`clamdscan`/`clamscan`) varsa 8+ milyon güncel Linux ve çapraz platform virüs imzasıyla otomatik tarama (`aurshield update-db` ile güncelleme) |
-| **`bubblewrap` Sandbox** | `aurshield sandbox <paket_dizini>` ile ağ erişimi kapalı (`--unshare-net`) ve `~/.ssh`/tarayıcı/cüzdanlar gizli çekirdek düzeyinde izole derleme |
+| **Dahili Rust Linux Sandbox** | **Ek paket gerekmeden** `CLONE_NEWUSER \| CLONE_NEWNET` + `PR_SET_NO_NEW_PRIVS` + izole `$HOME` ve gizli anahtar temizliği ile ağsız AUR derlemesi (`aurshield sandbox <dizin>`); `bubblewrap` kuruluysa otomatik olarak onu da destekler |
+| **`CLAM001` (İsteğe Bağlı ClamAV)** | Ek paket kurulumu gerekmez; ancak sistemde `clamav` zaten kuruluysa 8+ milyon imzayla otomatik ek katman olarak çalışır |
 | **`AS601` – `AS603`** | SHA-256 parmak izi ile **abuse.ch MalwareBazaar** ve isteğe bağlı **VirusTotal** tehdit istihbaratı eşleşmeleri |
+
+> **%100 Bağımsız Çalışma:** AurShield kurulduğu anda **ClamAV veya bubblewrap gibi hiçbir ek yazılım yüklemeden** yerleşik imza veritabanı, 14 YARA kuralı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı ve dahili Linux namespace sandbox ile tam korumaya hazırdır.
 
 ---
 
@@ -247,6 +250,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 | :--- | :--- |
 | `~/.config/aurshield/config.json` | Kalıcı uygulama ayarları (otomatik tarama, hassasiyet, güvenilen paketler, hariç tutulan klasörler, dil) |
 | `~/.config/aurshield/rules/*.yar` | Kullanıcının veya topluluğun ekleyebileceği özel YARA imza dosyaları |
+| `~/.local/share/aurshield/db/` | Yerleşik çevrimdışı virüs imza veritabanı (~131K SHA-256 hash, ~20K C2 IP, ~2.9K zararlı alan adı) |
 | `~/.local/share/aurshield/quarantine/` | İzole edilmiş zararlı dosyaların karantina kasası (`chmod 600` ile çalıştırılmaz hâlde) |
 | `~/.local/share/aurshield/history.json` | Son 50 taramanın geçmiş kayıtları |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | Otomatik arka plan taraması için `systemd` zamanlayıcısı |
@@ -258,7 +262,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 ## Geliştirme ve Testler
 
 ```bash
-# Tüm güvenlik testlerini çalıştır (15 entegrasyon testi)
+# Tüm güvenlik testlerini çalıştır (21 entegrasyon testi)
 cargo test --workspace
 
 # Masaüstü uygulamasını geliştirme modunda çalıştır

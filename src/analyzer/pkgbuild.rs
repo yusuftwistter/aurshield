@@ -161,11 +161,14 @@ pub fn analyze_package_files(files: &BTreeMap<String, String>) -> (Option<Parsed
             });
         }
 
-        // Run script/code rules + YARA rulepack
+        // Run script/code rules + YARA rulepack + local threat-intel IOC blocklist
         findings.extend(scan_script_content(filename, content, is_install));
         findings.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
             filename,
             content.as_bytes(),
+        ));
+        findings.extend(crate::analyzer::sig_db::check_text_iocs_local(
+            filename, content,
         ));
 
         // Structural PKGBUILD checks

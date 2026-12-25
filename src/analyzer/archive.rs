@@ -35,7 +35,16 @@ pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>
             return Err(ArchiveError::UnsupportedFormat(filename.to_string()));
         };
 
-    // Also run ClamAV (8M+ signatures) if installed and enabled in user settings
+    // Check archive SHA-256 against AurShield's embedded local signature DB (zero ClamAV needed)
+    if let Ok(sha256) = crate::analyzer::threat_intel::sha256_file(path) {
+        if let Some(hit) =
+            crate::analyzer::sig_db::check_file_hash_local(&path.display().to_string(), &sha256)
+        {
+            findings.push(hit);
+        }
+    }
+
+    // Optional bonus layer: ClamAV (8M+ signatures) if installed and enabled in user settings
     let settings = crate::settings::AppSettings::load();
     if settings.clamav_enabled {
         findings.extend(crate::analyzer::clamav::scan_path_with_clamav(path));
@@ -61,6 +70,9 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
             let mut script = String::new();
             let _ = entry.read_to_string(&mut script);
             findings.extend(scan_script_content(".INSTALL", &script, true));
+            findings.extend(crate::analyzer::sig_db::check_text_iocs_local(
+                ".INSTALL", &script,
+            ));
             continue;
         }
 
@@ -126,7 +138,7 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
             });
         }
 
-        // 4. Scan executable ELF binaries for high-signal malicious strings
+        // 4. Scan executable ELF binaries for high-signal malicious strings & local signatures
         if entry.header().entry_type().is_file() && size >= 64 && size <= MAX_BINARY_SCAN_BYTES {
             let mut magic = [0u8; 4];
             if entry.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF" {
@@ -135,6 +147,12 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
                 buf.extend_from_slice(&magic);
                 if entry.read_to_end(&mut buf).is_ok() {
                     let elf_label = format!("/{norm_path}");
+                    let elf_sha = crate::analyzer::threat_intel::sha256_bytes(&buf);
+                    if let Some(hit) =
+                        crate::analyzer::sig_db::check_file_hash_local(&elf_label, &elf_sha)
+                    {
+                        findings.push(hit);
+                    }
                     findings.extend(scan_elf_bytes(&norm_path, &buf));
                     for f in crate::analyzer::elf_deep::analyze_elf_deep(&elf_label, &buf) {
                         // Avoid duplicate reports with AS505/AS506/AS507

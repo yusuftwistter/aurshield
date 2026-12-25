@@ -124,12 +124,15 @@ flowchart LR
 | **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
 | **`AS501` – `AS507`** | Built `.pkg.tar.zst` files targeting `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bits, ELF cryptominers (`xmrig`/`stratum+tcp://`), and browser infostealers |
 | **`AV001` – `AV006`** | Active `/etc/ld.so.preload` rootkit entries, malicious `.desktop` `Exec=` launchers, standalone ELF/AppImage miners & stealers, 3rd-party repos with `SigLevel = Never` in `/etc/pacman.conf` |
+| **`SIG001` – `SIG003` (Built-in Sig DB)** | **Zero external packages required** — pure-Rust local offline signature DB (`~/.local/share/aurshield/db/`): MalwareBazaar SHA-256 hashes, Feodo Tracker C2 IPs, URLhaus malicious domains, and built-in EICAR test signature (updates without sudo via `aurshield update-db`) |
 | **`YARA001` – `YARA014` + Custom** | History wipers, user `systemd` backdoors, `insmod` rootkits, crypto-clippers, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` backdoors, Discord/Telegram token stealers, ransomware, script reverse shells, fake `sudo` harvesters, C2 beacons + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Deep ELF binary inspection: UPX + high Shannon entropy (packed/encrypted zero-days), `memfd_create`/`fexecve` fileless execution, hardcoded public IPv4 C2 URLs |
 | **`PROC001` – `PROC006`** | Live `/proc` memory & running process auditor: RAM-only `memfd:` processes, self-deleted `/tmp` binaries, active cryptominers/reverse shells, injected `LD_PRELOAD` |
-| **`CLAM001` (ClamAV 8M+)** | Automatic ClamAV (`clamdscan`/`clamscan`) scanning with 8M+ signatures when installed (`aurshield update-db` to refresh) |
-| **`bubblewrap` Sandbox** | `aurshield sandbox <pkg_dir>` builds AUR packages with `--unshare-net` (zero network) and hidden `$HOME` (`~/.ssh`, browsers, wallets) |
+| **Built-in Rust Linux Sandbox** | **Zero external packages required** — uses Linux `CLONE_NEWUSER \| CLONE_NEWNET` + `PR_SET_NO_NEW_PRIVS` + isolated `$HOME` and secret env stripping (`aurshield sandbox <pkg_dir>`); also supports `bubblewrap` automatically if installed |
+| **`CLAM001` (Optional ClamAV)** | Not required; if `clamav` is already installed on your system, AurShield automatically uses its 8M+ signatures as an extra bonus layer |
 | **`AS601` – `AS603`** | SHA-256 reputation lookups against **abuse.ch MalwareBazaar** and optional **VirusTotal v3** |
+
+> **100% Standalone Out-of-the-Box:** AurShield ships with its own built-in signature DB updater, 14 YARA rules, deep ELF/entropy engine, live `/proc` memory scanner, and native Linux namespace sandbox — **no ClamAV or bubblewrap installation required**.
 
 ---
 
@@ -232,6 +235,7 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 | :--- | :--- |
 | `~/.config/aurshield/config.json` | Persistent settings (auto-scan, threshold, trusted packages, excluded folders, language) |
 | `~/.config/aurshield/rules/*.yar` | Custom user/community YARA signature files loaded automatically |
+| `~/.local/share/aurshield/db/` | Built-in offline signature DB (~131K SHA-256 hashes, ~20K C2 IPs, ~2.9K malicious domains) |
 | `~/.local/share/aurshield/quarantine/` | Isolated quarantine vault (execute bits stripped to `0600`) |
 | `~/.local/share/aurshield/history.json` | Last 50 scan records |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | `systemd` user timer for scheduled background scanning |
@@ -243,7 +247,7 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 ## Development & Testing
 
 ```bash
-# Run full security test suite (15 integration tests)
+# Run full security test suite (21 integration tests)
 cargo test --workspace
 
 # Launch the Tauri v2 desktop app in dev mode
