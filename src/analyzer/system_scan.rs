@@ -25,6 +25,7 @@ const MAX_WALK_DEPTH: usize = 8;
 pub enum AvScanMode {
     Quick,
     InstalledApps,
+    Processes,
     ManualPath(String),
     Full,
 }
@@ -34,6 +35,7 @@ impl AvScanMode {
         match self {
             AvScanMode::Quick => "quick".to_string(),
             AvScanMode::InstalledApps => "installed_apps".to_string(),
+            AvScanMode::Processes => "processes".to_string(),
             AvScanMode::ManualPath(_) => "manual_path".to_string(),
             AvScanMode::Full => "full".to_string(),
         }
@@ -98,11 +100,18 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
     let target_summary = match &mode {
         AvScanMode::Quick => {
             scan_quick_locations(&mut state);
-            "Hızlı Sistem Taraması (Başlangıç, Cron, /tmp, İndirilenler)".to_string()
+            if settings.proc_scan_enabled {
+                run_live_process_audit(&mut state);
+            }
+            "Hızlı Sistem & Bellek Taraması (Başlangıç, Cron, /tmp, İndirilenler, /proc)".to_string()
         }
         AvScanMode::InstalledApps => {
             scan_installed_apps(&mut state);
-            "Kurulu Uygulamalar (AUR + Yerel İkililer & Kısayollar)".to_string()
+            "Kurulu Uygulamalar (AUR + 3. Parti Depolar + Mağazalar + AppImage)".to_string()
+        }
+        AvScanMode::Processes => {
+            run_live_process_audit(&mut state);
+            "Canlı Bellek & Çalışan Süreç Taraması (/proc)".to_string()
         }
         AvScanMode::ManualPath(raw) => {
             let p = PathBuf::from(raw.trim());
@@ -112,17 +121,25 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
             } else if p.is_dir() {
                 walk_and_scan(&mut state, &p, 0);
             }
+            if settings.clamav_enabled && p.exists() {
+                state
+                    .findings
+                    .extend(crate::analyzer::clamav::scan_path_with_clamav(&p));
+            }
             p.display().to_string()
         }
         AvScanMode::Full => {
             scan_quick_locations(&mut state);
             scan_installed_apps(&mut state);
+            if settings.proc_scan_enabled {
+                run_live_process_audit(&mut state);
+            }
             let opt = PathBuf::from("/opt");
             if opt.is_dir() {
                 state.locations.push("/opt".to_string());
                 walk_and_scan(&mut state, &opt, 0);
             }
-            "Tam Sistem Taraması (Sistem + Kurulu Uygulamalar + /opt)".to_string()
+            "Tam Sistem, Bellek & Uygulama Taraması".to_string()
         }
     };
 
@@ -179,6 +196,13 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
         scanned_locations: state.locations,
         findings: state.findings,
     }
+}
+
+fn run_live_process_audit(state: &mut ScanState) {
+    state.locations.push("/proc (Canlı Bellek & Süreçler)".to_string());
+    let audit = crate::analyzer::proc_scan::scan_running_processes();
+    state.apps_checked += audit.processes_checked;
+    state.findings.extend(audit.findings);
 }
 
 fn scan_quick_locations(state: &mut ScanState) {
@@ -477,6 +501,12 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         let mut limited = file.take(max_read.saturating_sub(n as u64));
         if limited.read_to_end(&mut bytes).is_ok() {
             scan_elf_standalone(state, &display_path, &bytes);
+            for f in crate::analyzer::elf_deep::analyze_elf_deep(&display_path, &bytes) {
+                // Avoid duplicate hits with AV003/AV004/AV005
+                if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
+                    state.findings.push(f);
+                }
+            }
             if state.settings.yara_enabled {
                 state
                     .findings

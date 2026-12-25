@@ -124,7 +124,11 @@ flowchart LR
 | **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
 | **`AS501` – `AS507`** | Derlenmiş `.pkg.tar.zst` arşivinde `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bitleri, ELF ikililerinde madenci (`xmrig`/`stratum+tcp://`) ve tarayıcı şifre hırsızı izleri |
 | **`AV001` – `AV006`** | Sistemde aktif `/etc/ld.so.preload` rootkit kontrolü, zararlı `.desktop` `Exec=` kısayolları, ELF/AppImage madenci ve infostealer taraması, `/etc/pacman.conf` üzerinde `SigLevel = Never` olan 3. parti depolar |
-| **`YARA001` – `YARA004` + Özel** | Komut geçmişi silici (`history -c`), gizli user `systemd` arka kapısı, `insmod` çekirdek modülü rootkit yükleyici, pano kripto-clipper + `~/.config/aurshield/rules/*.yar` özel kullanıcı kuralları |
+| **`YARA001` – `YARA014` + Özel** | Komut geçmişi silici, user `systemd` arka kapısı, `insmod` rootkit, pano kripto-clipper, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` arka kapısı, Discord/Telegram token hırsızı, ransomware, script ters kabukları, sahte `sudo` parola avcısı, C2 beacon + `~/.config/aurshield/rules/*.yar` |
+| **`ELF001` – `ELF007`** | Derin ELF ikili analizi: UPX + yüksek Shannon entropisi (şifreli zero-day ikililer), `memfd_create`/`fexecve` fileless yürütme, gömülü genel IPv4 C2 adresleri |
+| **`PROC001` – `PROC006`** | Canlı `/proc` bellek & çalışan süreç denetimi: RAM'den çalışan `memfd:` süreçler, kendini silen `/tmp` ikilileri, aktif kripto madencileri/ters kabuklar, enjekte `LD_PRELOAD` |
+| **`CLAM001` (ClamAV 8M+)** | Sistemde ClamAV (`clamdscan`/`clamscan`) varsa 8+ milyon güncel Linux ve çapraz platform virüs imzasıyla otomatik tarama (`aurshield update-db` ile güncelleme) |
+| **`bubblewrap` Sandbox** | `aurshield sandbox <paket_dizini>` ile ağ erişimi kapalı (`--unshare-net`) ve `~/.ssh`/tarayıcı/cüzdanlar gizli çekirdek düzeyinde izole derleme |
 | **`AS601` – `AS603`** | SHA-256 parmak izi ile **abuse.ch MalwareBazaar** ve isteğe bağlı **VirusTotal** tehdit istihbaratı eşleşmeleri |
 
 ---

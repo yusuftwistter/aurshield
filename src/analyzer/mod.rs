@@ -1,6 +1,9 @@
 pub mod archive;
+pub mod clamav;
 pub mod diff;
+pub mod elf_deep;
 pub mod pkgbuild;
+pub mod proc_scan;
 pub mod quarantine;
 pub mod reputation;
 pub mod rules;

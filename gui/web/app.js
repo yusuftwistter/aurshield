@@ -12,6 +12,9 @@ let currentSettings = {
   notifications_enabled: true,
   typosquatting_protection: true,
   yara_enabled: true,
+  clamav_enabled: true,
+  proc_scan_enabled: true,
+  sandbox_builds: false,
   threat_intel_enabled: true,
   block_threshold: 'high',
   language: 'tr',
@@ -462,8 +465,20 @@ async function startAntivirusScan(modeOverride = null) {
 }
 
 document.getElementById('av-start-btn').addEventListener('click', () => startAntivirusScan());
+document.getElementById('av-proc-btn')?.addEventListener('click', () => startAntivirusScan('processes'));
 document.getElementById('av-manual-run-btn').addEventListener('click', () => startAntivirusScan('manual'));
 document.getElementById('home-quick-av-btn').addEventListener('click', () => startAntivirusScan('quick'));
+document.getElementById('update-db-btn')?.addEventListener('click', async () => {
+  if (!invoke) return;
+  showToast('Virüs imza veritabanı güncelleniyor...');
+  try {
+    const msg = await invoke('update_virus_db_cmd');
+    showToast(`✓ ${msg}`);
+    await init();
+  } catch (err) {
+    showToast(`${err}`);
+  }
+});
 
 // --- AUR PACKAGE CHECKER ---
 function updateTrustPillars(report) {
@@ -700,6 +715,12 @@ function syncSettingsForm(s) {
   document.getElementById('opt-auto-install').checked = Boolean(currentSettings.auto_scan_on_install);
   document.getElementById('opt-typo').checked = Boolean(currentSettings.typosquatting_protection);
   document.getElementById('opt-yara').checked = Boolean(currentSettings.yara_enabled);
+  const clamEl = document.getElementById('opt-clamav');
+  if (clamEl) clamEl.checked = currentSettings.clamav_enabled !== false;
+  const procEl = document.getElementById('opt-proc');
+  if (procEl) procEl.checked = currentSettings.proc_scan_enabled !== false;
+  const sbEl = document.getElementById('opt-sandbox');
+  if (sbEl) sbEl.checked = Boolean(currentSettings.sandbox_builds);
   document.getElementById('opt-intel').checked = Boolean(currentSettings.threat_intel_enabled);
   document.getElementById('hook-threshold').value = currentSettings.block_threshold || 'high';
 
@@ -727,6 +748,9 @@ async function persistCurrentSettings(showMessage = true) {
     auto_scan_on_install: document.getElementById('opt-auto-install').checked,
     typosquatting_protection: document.getElementById('opt-typo').checked,
     yara_enabled: document.getElementById('opt-yara').checked,
+    clamav_enabled: document.getElementById('opt-clamav')?.checked ?? true,
+    proc_scan_enabled: document.getElementById('opt-proc')?.checked ?? true,
+    sandbox_builds: document.getElementById('opt-sandbox')?.checked ?? false,
     threat_intel_enabled: document.getElementById('opt-intel').checked,
     block_threshold: document.getElementById('hook-threshold').value,
     language: lang
@@ -983,7 +1007,21 @@ async function init() {
       const repoBadges = (status.third_party_repos || []).map(r =>
         `<span class="badge ${r.signature_disabled ? 'badge-warn' : 'badge-info'}">${r.signature_disabled ? '! ' : ''}[${escapeHtml(r.name)}]</span>`
       );
-      chipBox.innerHTML = [...storeBadges, ...repoBadges].join('');
+      const engineBadges = [];
+      if (status.yara_rule_count) {
+        engineBadges.push(`<span class="badge badge-info">YARA (${status.yara_rule_count})</span>`);
+      }
+      if (status.clamav_status?.database_ready) {
+        engineBadges.push(`<span class="badge badge-safe">✓ ClamAV 8M+</span>`);
+      }
+      if (status.bwrap_available) {
+        engineBadges.push(`<span class="badge badge-safe">✓ Sandbox</span>`);
+      }
+      chipBox.innerHTML = [...storeBadges, ...repoBadges, ...engineBadges].join('');
+    }
+    const clamDesc = document.getElementById('clamav-status-desc');
+    if (clamDesc && status.clamav_status?.message) {
+      clamDesc.textContent = status.clamav_status.message;
     }
 
     const dot = document.getElementById('sidebar-dot');

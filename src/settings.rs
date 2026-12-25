@@ -13,6 +13,9 @@ pub struct AppSettings {
     pub notifications_enabled: bool,
     pub typosquatting_protection: bool,
     pub yara_enabled: bool,
+    pub clamav_enabled: bool,
+    pub proc_scan_enabled: bool,
+    pub sandbox_builds: bool,
     pub threat_intel_enabled: bool,
     pub block_threshold: String, // "medium" | "high" | "critical"
     pub language: String,        // "tr" | "en"
@@ -29,6 +32,9 @@ impl Default for AppSettings {
             notifications_enabled: true,
             typosquatting_protection: true,
             yara_enabled: true,
+            clamav_enabled: true,
+            proc_scan_enabled: true,
+            sandbox_builds: false,
             threat_intel_enabled: true,
             block_threshold: "high".to_string(),
             language: "tr".to_string(),

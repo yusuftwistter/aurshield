@@ -124,7 +124,11 @@ flowchart LR
 | **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
 | **`AS501` – `AS507`** | Built `.pkg.tar.zst` files targeting `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bits, ELF cryptominers (`xmrig`/`stratum+tcp://`), and browser infostealers |
 | **`AV001` – `AV006`** | Active `/etc/ld.so.preload` rootkit entries, malicious `.desktop` `Exec=` launchers, standalone ELF/AppImage miners & stealers, 3rd-party repos with `SigLevel = Never` in `/etc/pacman.conf` |
-| **`YARA001` – `YARA004` + Custom** | Shell history wipers (`history -c`), hidden user `systemd` backdoors, `insmod` kernel module loaders, clipboard crypto-clippers + custom user rules in `~/.config/aurshield/rules/*.yar` |
+| **`YARA001` – `YARA014` + Custom** | History wipers, user `systemd` backdoors, `insmod` rootkits, crypto-clippers, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` backdoors, Discord/Telegram token stealers, ransomware, script reverse shells, fake `sudo` harvesters, C2 beacons + `~/.config/aurshield/rules/*.yar` |
+| **`ELF001` – `ELF007`** | Deep ELF binary inspection: UPX + high Shannon entropy (packed/encrypted zero-days), `memfd_create`/`fexecve` fileless execution, hardcoded public IPv4 C2 URLs |
+| **`PROC001` – `PROC006`** | Live `/proc` memory & running process auditor: RAM-only `memfd:` processes, self-deleted `/tmp` binaries, active cryptominers/reverse shells, injected `LD_PRELOAD` |
+| **`CLAM001` (ClamAV 8M+)** | Automatic ClamAV (`clamdscan`/`clamscan`) scanning with 8M+ signatures when installed (`aurshield update-db` to refresh) |
+| **`bubblewrap` Sandbox** | `aurshield sandbox <pkg_dir>` builds AUR packages with `--unshare-net` (zero network) and hidden `$HOME` (`~/.ssh`, browsers, wallets) |
 | **`AS601` – `AS603`** | SHA-256 reputation lookups against **abuse.ch MalwareBazaar** and optional **VirusTotal v3** |
 
 ---

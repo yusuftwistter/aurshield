@@ -145,20 +145,31 @@ enum Commands {
         #[command(subcommand)]
         action: QuarantineAction,
     },
+
+    /// ClamAV virüs veritabanını (8M+ imza) ve YARA kurallarını günceller
+    UpdateDb,
+
+    /// Yerel bir AUR paketini ağsız ve $HOME gizli bubblewrap sandbox içinde derler
+    Sandbox {
+        /// PKGBUILD içeren yerel paket klasörü
+        pkg_dir: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum AvAction {
-    /// Hızlı sistem taraması (/etc/ld.so.preload, cron, başlangıç betikleri, /tmp, İndirilenler)
+    /// Hızlı sistem & bellek taraması (/etc/ld.so.preload, cron, başlangıç betikleri, /tmp, İndirilenler, /proc)
     Quick,
-    /// Kurulu AUR uygulamaları (pacman -Qm), yerel ikililer ve .desktop kısayollarını tara
+    /// Kurulu AUR uygulamaları, 3. parti depolar, mağaza önbellekleri ve AppImage'ları tara
     Apps,
+    /// Canlı bellek ve çalışan süreç taraması (/proc: fileless memfd, gizli madenci, LD_PRELOAD)
+    Processes,
     /// Seçilen bir dosya veya klasörü manuel tara
     Path {
         /// Taranacak dosya veya klasör yolu
         target: String,
     },
-    /// Tam sistem taraması (Hızlı + Kurulu Uygulamalar + /opt)
+    /// Tam sistem, bellek ve uygulama taraması
     Full,
     /// Otomatik arka plan taramasını (systemd --user timer) etkinleştir
     AutoEnable {
@@ -388,10 +399,15 @@ fn main() {
 
             let mut settings = AppSettings::load();
             match action {
-                AvAction::Quick | AvAction::Apps | AvAction::Path { .. } | AvAction::Full => {
+                AvAction::Quick
+                | AvAction::Apps
+                | AvAction::Processes
+                | AvAction::Path { .. }
+                | AvAction::Full => {
                     let mode = match action {
                         AvAction::Quick => AvScanMode::Quick,
                         AvAction::Apps => AvScanMode::InstalledApps,
+                        AvAction::Processes => AvScanMode::Processes,
                         AvAction::Path { target } => AvScanMode::ManualPath(target),
                         AvAction::Full => AvScanMode::Full,
                         _ => unreachable!(),
@@ -522,6 +538,39 @@ fn main() {
                         process::exit(2);
                     }
                 },
+            }
+        }
+
+        Commands::UpdateDb => {
+            match aurshield::analyzer::clamav::update_clamav_database(false) {
+                Ok(msg) => println!("{} {msg}", "[GÜNCELLEME]".green().bold()),
+                Err(e) => {
+                    eprintln!("{} {e}", "[UYARI]".yellow().bold());
+                }
+            }
+            let yara_count = aurshield::analyzer::yara_rules::load_all_rules().len();
+            println!(
+                "{} {} aktif YARA kuralı yüklü (~/.config/aurshield/rules/*.yar).",
+                "[YARA]".cyan().bold(),
+                yara_count
+            );
+        }
+
+        Commands::Sandbox { pkg_dir } => {
+            println!(
+                "{} '{}' ağsız ve $HOME gizli bubblewrap sandbox içinde derleniyor...",
+                "[SANDBOX]".cyan().bold(),
+                pkg_dir
+            );
+            match aurshield::integration::sandbox::run_sandboxed_makepkg(Path::new(&pkg_dir)) {
+                Ok(()) => println!(
+                    "{} İzole derleme başarıyla tamamlandı.",
+                    "[SANDBOX]".green().bold()
+                ),
+                Err(e) => {
+                    eprintln!("{} {e}", "[HATA]".red().bold());
+                    process::exit(1);
+                }
             }
         }
     }

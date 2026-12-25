@@ -41,6 +41,10 @@ package_aurshield-git() {
   optdepends=(
     'paru: CachyOS/Arch AUR helper integration'
     'yay: Arch AUR helper integration'
+    'clamav: 8M+ malware signature scanning engine'
+    'bubblewrap: isolated offline sandboxed AUR package builds'
+    'libnotify: KDE/GNOME/Wayland desktop threat alerts'
+    'polkit: 1-click GUI installation of Pacman PreTransaction hook'
   )
   provides=('aurshield')
   conflicts=('aurshield')

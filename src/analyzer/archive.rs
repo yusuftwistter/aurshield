@@ -25,14 +25,23 @@ pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>
 
     let file = File::open(path)?;
 
-    if filename.ends_with(".pkg.tar.zst") || filename.ends_with(".tar.zst") {
-        let decoder = zstd::stream::read::Decoder::new(file)?;
-        scan_tar_archive(Archive::new(decoder))
-    } else if filename.ends_with(".pkg.tar") || filename.ends_with(".tar") {
-        scan_tar_archive(Archive::new(file))
-    } else {
-        Err(ArchiveError::UnsupportedFormat(filename.to_string()))
+    let (entries, mut findings) =
+        if filename.ends_with(".pkg.tar.zst") || filename.ends_with(".tar.zst") {
+            let decoder = zstd::stream::read::Decoder::new(file)?;
+            scan_tar_archive(Archive::new(decoder))?
+        } else if filename.ends_with(".pkg.tar") || filename.ends_with(".tar") {
+            scan_tar_archive(Archive::new(file))?
+        } else {
+            return Err(ArchiveError::UnsupportedFormat(filename.to_string()));
+        };
+
+    // Also run ClamAV (8M+ signatures) if installed and enabled in user settings
+    let settings = crate::settings::AppSettings::load();
+    if settings.clamav_enabled {
+        findings.extend(crate::analyzer::clamav::scan_path_with_clamav(path));
     }
+
+    Ok((entries, findings))
 }
 
 fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
@@ -125,10 +134,16 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
                 let mut buf = Vec::with_capacity(size as usize);
                 buf.extend_from_slice(&magic);
                 if entry.read_to_end(&mut buf).is_ok() {
+                    let elf_label = format!("/{norm_path}");
                     findings.extend(scan_elf_bytes(&norm_path, &buf));
+                    for f in crate::analyzer::elf_deep::analyze_elf_deep(&elf_label, &buf) {
+                        // Avoid duplicate reports with AS505/AS506/AS507
+                        if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
+                            findings.push(f);
+                        }
+                    }
                     findings.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
-                        &format!("/{norm_path}"),
-                        &buf,
+                        &elf_label, &buf,
                     ));
                 }
             }

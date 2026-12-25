@@ -427,6 +427,80 @@ fn trusted_packages_whitelist_and_hook_builder_work() {
     assert!(hook.contains("When = PreTransaction"));
 }
 
+#[test]
+fn deep_elf_analyzer_catches_fileless_upx_entropy_and_c2_ip() {
+    use aurshield::analyzer::elf_deep::{analyze_elf_deep, shannon_entropy};
+
+    // High-entropy pseudo-random payload + UPX markers + memfd_create + public C2 IP
+    let mut payload = Vec::from(&b"\x7fELFUPX!UPX0UPX1memfd_create\0fexecve\0http://198.51.100.77:8080/beacon\0"[..]);
+    let mut state: u32 = 0x12345678;
+    for _ in 0..32_768 {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        payload.push((state >> 24) as u8);
+    }
+
+    assert!(shannon_entropy(&payload) > 7.5);
+    let findings = analyze_elf_deep("/tmp/packed_dropper", &payload);
+    let ids: Vec<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"ELF004"), "expected fileless memfd_create ELF004");
+    assert!(ids.contains(&"ELF005"), "expected UPX high-entropy ELF005");
+    assert!(ids.contains(&"ELF007"), "expected embedded public C2 IP ELF007");
+}
+
+#[test]
+fn clamav_parser_and_expanded_yara_pack_work() {
+    use aurshield::analyzer::clamav::parse_clamav_output;
+    use aurshield::analyzer::yara_rules::{load_all_rules, scan_bytes_with_yara};
+
+    assert!(load_all_rules().len() >= 14, "expected at least 14 built-in YARA rules");
+
+    let clam_out = "/tmp/sample.bin: Unix.Trojan.Mirai-9941223-0 FOUND\n";
+    let clam_hits = parse_clamav_output(clam_out);
+    assert_eq!(clam_hits.len(), 1);
+    assert_eq!(clam_hits[0].rule_id, "CLAM001");
+    assert_eq!(clam_hits[0].severity, Severity::Critical);
+
+    let attack_script = br#"
+echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA evil@c2" >> ~/.ssh/authorized_keys
+alias sudo='read -s -p "[sudo] password for $USER: " p'
+echo "ALL YOUR FILES HAVE BEEN ENCRYPTED" > README.txt
+"#;
+    let yara_hits = scan_bytes_with_yara("dropper.sh", attack_script);
+    let ids: Vec<&str> = yara_hits.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"YARA009"), "expected SSH authorized_keys backdoor");
+    assert!(ids.contains(&"YARA011"), "expected ransomware indicator");
+    assert!(ids.contains(&"YARA013"), "expected fake sudo harvester");
+}
+
+#[test]
+fn live_proc_evaluator_catches_fileless_deleted_miners_and_ld_preload() {
+    use aurshield::analyzer::proc_scan::evaluate_process;
+
+    let f1 = evaluate_process(9991, "/memfd:stage2 (deleted)", "[kworker/u8:1]", &[]);
+    assert!(f1.iter().any(|f| f.rule_id == "PROC001"));
+
+    let f2 = evaluate_process(
+        9992,
+        "/tmp/.x (deleted)",
+        "./xmrig -o stratum+tcp://pool.evil.invalid:3333",
+        &["LD_PRELOAD=/tmp/libhide.so".to_string()],
+    );
+    let ids: Vec<&str> = f2.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(ids.contains(&"PROC002"), "expected deleted temp exe PROC002");
+    assert!(ids.contains(&"PROC004"), "expected active miner PROC004");
+    assert!(ids.contains(&"PROC006"), "expected injected LD_PRELOAD PROC006");
+}
+
+#[test]
+fn bubblewrap_sandbox_isolates_network_and_home() {
+    use aurshield::integration::sandbox::build_bwrap_args;
+    let args = build_bwrap_args(std::path::Path::new("/tmp/pkgbuild-test"), true);
+    assert!(args.contains(&"--unshare-net".to_string()));
+    assert!(args.contains(&"--unshare-pid".to_string()));
+    assert!(args.contains(&"--tmpfs".to_string()));
+}
+
+
 
 
 

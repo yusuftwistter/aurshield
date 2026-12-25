@@ -173,7 +173,10 @@
             <h2 id="av-heading" class="page-title" data-i18n="avTitle">Virüs &amp; Zararlı Yazılım Taraması</h2>
             <p class="page-subtitle" data-i18n="avSubtitle">Bilgisayarınızdaki kurulu uygulamaları, başlangıç dosyalarını veya seçtiğiniz bir klasörü zararlı yazılımlara karşı tarayın.</p>
           </div>
-          <button id="av-start-btn" type="button" class="btn btn-primary" data-i18n="startSelectedScan">Seçili Taramayı Başlat</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="av-proc-btn" type="button" class="btn" data-i18n="scanProcsBtn">Bellek &amp; Süreçleri Tara</button>
+            <button id="av-start-btn" type="button" class="btn btn-primary" data-i18n="startSelectedScan">Seçili Taramayı Başlat</button>
+          </div>
         </div>
 
         <div style="height:16px"></div>
@@ -546,9 +549,36 @@ prepare() {
           <div class="setting-row">
             <div>
               <h3 class="setting-title" data-i18n="setYara">YARA Zararlı İmza Motoru</h3>
-              <p class="setting-desc" data-i18n="setYaraDesc">Yerleşik ve özel (~/.config/aurshield/rules/*.yar) zararlı yazılım imzalarını tarar.</p>
+              <p class="setting-desc" data-i18n="setYaraDesc">14 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.</p>
             </div>
             <input id="opt-yara" type="checkbox" class="toggle-pill" checked aria-label="YARA imza motoru" />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setClamav">ClamAV Virüs Motoru (8M+ İmza)</h3>
+              <p id="clamav-status-desc" class="setting-desc" data-i18n="setClamavDesc">Derlenmiş ELF ikilileri, .pkg.tar.zst paketleri ve AppImage dosyalarını ClamAV ile tarar.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button id="update-db-btn" type="button" class="btn btn-sm" data-i18n="updateDbBtn">İmzaları Güncelle</button>
+              <input id="opt-clamav" type="checkbox" class="toggle-pill" checked aria-label="ClamAV motoru" />
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setProc">Canlı Bellek &amp; Çalışan Süreç Taraması (/proc)</h3>
+              <p class="setting-desc" data-i18n="setProcDesc">RAM'de çalışan fileless (memfd) zararlıları, kendini silen süreçleri ve LD_PRELOAD enjeksiyonlarını yakalar.</p>
+            </div>
+            <input id="opt-proc" type="checkbox" class="toggle-pill" checked aria-label="Canlı bellek taraması" />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setSandbox">bubblewrap İzole Derleme Sandbox'ı</h3>
+              <p class="setting-desc" data-i18n="setSandboxDesc">AUR paketlerini ağsız (--unshare-net) ve ~/.ssh / tarayıcı şifreleri gizli şekilde izole derler.</p>
+            </div>
+            <input id="opt-sandbox" type="checkbox" class="toggle-pill" aria-label="bubblewrap sandbox" />
           </div>
 
           <div class="setting-row">

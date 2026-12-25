@@ -45,6 +45,9 @@ struct SystemStatusDto {
     detected_helper: Option<String>,
     detected_stores: Vec<String>,
     third_party_repos: Vec<aurshield::integration::stores::ThirdPartyRepo>,
+    clamav_status: aurshield::analyzer::clamav::ClamAvStatus,
+    bwrap_available: bool,
+    yara_rule_count: usize,
     hook_installed: bool,
     hook_path: String,
 }
@@ -210,6 +213,9 @@ fn get_system_status_cmd() -> SystemStatusDto {
     let detected_helper = detect_aur_helper(None).ok();
     let detected_stores = aurshield::integration::stores::detect_installed_stores();
     let third_party_repos = aurshield::integration::stores::load_third_party_repos();
+    let clamav_status = aurshield::analyzer::clamav::get_clamav_status();
+    let bwrap_available = aurshield::integration::sandbox::is_bubblewrap_available();
+    let yara_rule_count = aurshield::analyzer::yara_rules::load_all_rules().len();
     let hook_path = "/etc/pacman.d/hooks/00-aurshield.hook".to_string();
     let hook_installed = Path::new(&hook_path).exists();
 
@@ -218,6 +224,9 @@ fn get_system_status_cmd() -> SystemStatusDto {
         detected_helper,
         detected_stores,
         third_party_repos,
+        clamav_status,
+        bwrap_available,
+        yara_rule_count,
         hook_installed,
         hook_path,
     }
@@ -314,6 +323,7 @@ async fn run_antivirus_scan_cmd(
         let scan_mode = match mode.as_str() {
             "quick" => aurshield::analyzer::system_scan::AvScanMode::Quick,
             "apps" => aurshield::analyzer::system_scan::AvScanMode::InstalledApps,
+            "processes" => aurshield::analyzer::system_scan::AvScanMode::Processes,
             "full" => aurshield::analyzer::system_scan::AvScanMode::Full,
             "manual" => {
                 let p = manual_path.unwrap_or_default().trim().to_string();
@@ -414,6 +424,19 @@ fn test_notification_cmd() -> bool {
         "Masaüstü güvenlik bildirimleri sorunsuz çalışıyor.",
         false,
     )
+}
+
+#[tauri::command]
+async fn update_virus_db_cmd() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let yara_count = aurshield::analyzer::yara_rules::load_all_rules().len();
+        match aurshield::analyzer::clamav::update_clamav_database(true) {
+            Ok(msg) => Ok(format!("{msg} ({yara_count} YARA kuralı aktif)")),
+            Err(e) => Err(format!("{e} ({yara_count} YARA kuralı aktif)")),
+        }
+    })
+    .await
+    .map_err(|e| format!("Veritabanı güncelleme hatası: {e}"))?
 }
 
 fn read_distro_name() -> String {
@@ -524,7 +547,8 @@ fn main() {
             get_scan_history_cmd,
             install_hook_pkexec_cmd,
             uninstall_hook_pkexec_cmd,
-            test_notification_cmd
+            test_notification_cmd,
+            update_virus_db_cmd
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");
