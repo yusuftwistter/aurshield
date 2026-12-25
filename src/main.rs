@@ -1,6 +1,6 @@
 use aurshield::analyzer::{scan_aur_diff, scan_aur_package, scan_local_diff, scan_local_path};
 use aurshield::aur::client::AurClient;
-use aurshield::integration::hook::{run_pacman_hook_check, PACMAN_HOOK_TEMPLATE};
+use aurshield::integration::hook::run_pacman_hook_check;
 use aurshield::integration::wrapper::{safe_install, safe_upgrade};
 use aurshield::model::{Language, Severity};
 use aurshield::report::terminal::print_report;
@@ -349,7 +349,7 @@ fn main() {
 
         Commands::Hook { action } => match action {
             HookAction::Generate => {
-                print!("{PACMAN_HOOK_TEMPLATE}");
+                print!("{}", aurshield::integration::hook::build_hook_content("high"));
             }
             HookAction::Check { fail_on } => {
                 let code = run_pacman_hook_check(fail_on.into(), lang);

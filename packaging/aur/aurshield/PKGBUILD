@@ -1,0 +1,58 @@
+# Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
+pkgname=aurshield
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux"
+arch=('x86_64' 'aarch64')
+url="https://github.com/yusuftwistter/aurshield"
+license=('MIT')
+depends=('gcc-libs' 'gtk3' 'webkit2gtk-4.1' 'librsvg' 'git')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'paru: Arch AUR helper integration'
+  'yay: Arch AUR helper integration'
+  'libnotify: KDE/GNOME/Wayland desktop threat alerts'
+  'polkit: 1-click GUI installation of Pacman PreTransaction hook'
+  'clamav: optional extra 8M+ malware signature scanning engine'
+  'bubblewrap: optional extra isolated sandbox backend (built-in Rust sandbox works without it)'
+)
+provides=('aurshield' 'aurshield-gui')
+conflicts=('aurshield-bin' 'aurshield-git' 'aurshield-gui-git')
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Run `updpkgsums` after making the GitHub repository public and before pushing to AUR
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "target/release/aurshield" "$pkgdir/usr/bin/aurshield"
+  install -Dm755 "target/release/aurshield-gui" "$pkgdir/usr/bin/aurshield-gui"
+  sed 's|/usr/local/bin/aurshield|/usr/bin/aurshield|' "hooks/00-aurshield.hook" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/aurshield/00-aurshield.hook"
+  install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
+  sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/aurshield.desktop"
+  install -Dm644 "gui/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aurshield.png"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "README.en.md" "$pkgdir/usr/share/doc/$pkgname/README.en.md"
+}

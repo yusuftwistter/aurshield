@@ -147,8 +147,12 @@ flowchart LR
 
 * **Taşınabilir AppImage (Kurulumsuz Çalıştır):**
   ```bash
+  # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
+  sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
+
   chmod +x AurShield-0.1.1-x86_64.AppImage
   ./AurShield-0.1.1-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.1-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -162,7 +166,12 @@ flowchart LR
   ```
 > **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.1-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
-### Yöntem 2: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
+### Yöntem 2: Arch `PKGBUILD` ile Yerel / AUR Kurulumu
+Depoda resmi AUR standartlarına hazır 3 paket tarifi yer alır (AUR'a yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md)):
+* `packaging/aur/aurshield/` (`aurshield` — kararlı sürümden kaynak derleme)
+* `packaging/aur/aurshield-bin/` (`aurshield-bin` — GitHub Releases üzerinden anında derlemesiz kurulum)
+* `packaging/aur/PKGBUILD` (`aurshield-git` & `aurshield-gui-git` — bölünmüş CLI/GUI geliştirme paketi)
+
 ```bash
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield/packaging/aur
@@ -176,7 +185,7 @@ makepkg -si
 
 ```bash
 # Arch Linux sistem bağımlılıkları
-sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
+sudo pacman -S --needed base-devel rust git pkgconf gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
 
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield
@@ -193,7 +202,7 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 * **Masaüstü Arayüzünden (Önerilen):** `aurshield-gui` → **Koruma Ayarları** → **Otomatik Kurulum Kalkanı → Tek Tıkla Kur** (`pkexec` parola penceresiyle terminale gerek kalmadan kurulur).
 * **Terminalden:**
 ```bash
-aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
+sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 
 ---
@@ -286,7 +295,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 ## Geliştirme ve Testler
 
 ```bash
-# Tüm güvenlik testlerini çalıştır (24 entegrasyon testi)
+# Tüm güvenlik testlerini çalıştır (26 entegrasyon testi)
 cargo test --workspace
 
 # Masaüstü uygulamasını geliştirme modunda çalıştır

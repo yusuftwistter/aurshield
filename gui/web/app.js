@@ -1047,7 +1047,7 @@ async function refreshHookPreview() {
     document.getElementById('hook-preview').textContent = text;
   }
   document.getElementById('hook-install-cmd').textContent =
-    `aurshield hook generate | sed 's/--fail-on high/--fail-on ${threshold}/' | sudo tee /etc/pacman.d/hooks/00-aurshield.hook`;
+    `sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sed 's/--fail-on high/--fail-on ${threshold}/' | sudo tee /etc/pacman.d/hooks/00-aurshield.hook`;
 }
 
 document.getElementById('hook-threshold').addEventListener('change', refreshHookPreview);

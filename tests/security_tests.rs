@@ -719,6 +719,27 @@ fn manual_delete_threat_removes_user_file_and_blocks_system_paths() {
     assert!(matches!(link_res, Err(QuarantineError::ProtectedPath(_))));
 }
 
+#[test]
+fn pacman_hook_builder_uses_exact_binary_path_and_validates_threshold() {
+    use aurshield::integration::hook::{build_hook_content_with_bin, resolve_aurshield_binary_path};
+
+    let usr_hook = build_hook_content_with_bin("/usr/bin/aurshield", "high");
+    assert!(usr_hook.contains("Exec = /usr/bin/aurshield hook check --fail-on high"));
+    assert!(usr_hook.contains("When = PreTransaction"));
+    assert!(usr_hook.contains("AbortOnFail"));
+
+    let local_hook = build_hook_content_with_bin("/usr/local/bin/aurshield", "medium");
+    assert!(local_hook.contains("Exec = /usr/local/bin/aurshield hook check --fail-on medium"));
+
+    // Invalid threshold must fall back safely to `high`
+    let sanitized = build_hook_content_with_bin("/usr/bin/aurshield", "high; rm -rf /");
+    assert!(sanitized.contains("Exec = /usr/bin/aurshield hook check --fail-on high\n"));
+
+    let resolved = resolve_aurshield_binary_path();
+    assert!(!resolved.is_empty());
+    assert!(!resolved.starts_with("/tmp/.mount_"));
+}
+
 
 
 

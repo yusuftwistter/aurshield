@@ -147,8 +147,12 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
 
 * **Portable AppImage (Run Directly Without Installing):**
   ```bash
+  # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
+  sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
+
   chmod +x AurShield-0.1.1-x86_64.AppImage
   ./AurShield-0.1.1-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.1.1-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -162,7 +166,12 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 > **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.1-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
-### Option 2: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
+### Option 2: Arch `PKGBUILD` (Local / AUR-Ready Recipes)
+The repository ships 3 AUR-ready recipes (see [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md) to publish on `aur.archlinux.org`):
+* `packaging/aur/aurshield/` (`aurshield` — stable source release package)
+* `packaging/aur/aurshield-bin/` (`aurshield-bin` — fast prebuilt binary package from GitHub Releases)
+* `packaging/aur/PKGBUILD` (`aurshield-git` & `aurshield-gui-git` — split CLI/GUI git packages)
+
 ```bash
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield/packaging/aur
@@ -176,7 +185,7 @@ No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HT
 
 ```bash
 # Arch Linux dependencies
-sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
+sudo pacman -S --needed base-devel rust git pkgconf gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
 
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield
@@ -193,7 +202,7 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 * **From Desktop App (Recommended):** Open `aurshield-gui` → **Protection Settings** → **1-Click Install** (prompts via native Polkit `pkexec` password dialog).
 * **From Terminal:**
 ```bash
-aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
+sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 
 ---
@@ -271,7 +280,7 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 ## Development & Testing
 
 ```bash
-# Run full security test suite (24 integration tests)
+# Run full security test suite (26 integration tests)
 cargo test --workspace
 
 # Launch the Tauri v2 desktop app in dev mode

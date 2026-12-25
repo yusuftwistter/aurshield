@@ -86,19 +86,59 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
     }
 }
 
-pub fn build_hook_content(fail_on: &str) -> String {
+/// Resolves the actual installed `aurshield` binary path so pacman hooks work identically whether
+/// installed via Arch package/AUR (`/usr/bin/aurshield`) or tarball `install.sh` (`/usr/local/bin/aurshield`).
+pub fn resolve_aurshield_binary_path() -> String {
+    for candidate in ["/usr/bin/aurshield", "/usr/local/bin/aurshield"] {
+        if Path::new(candidate).is_file() {
+            return candidate.to_string();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_str = exe.display().to_string();
+        // Never write ephemeral AppImage FUSE mount paths into /etc/pacman.d/hooks!
+        if !exe_str.starts_with("/tmp/.mount_") {
+            if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+                if name == "aurshield" {
+                    return exe_str;
+                }
+            }
+            // If invoked from `aurshield-gui`, check sibling `aurshield` binary
+            if let Some(sibling) = exe.parent().map(|d| d.join("aurshield")) {
+                if sibling.is_file() {
+                    return sibling.display().to_string();
+                }
+            }
+        }
+    }
+    "/usr/bin/aurshield".to_string()
+}
+
+pub fn build_hook_content_with_bin(exec_bin: &str, fail_on: &str) -> String {
     let level = match fail_on {
         "low" | "medium" | "high" | "critical" => fail_on,
         _ => "high",
     };
     format!(
-        "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n[Action]\nDescription = AurShield güvenlik kontrolü çalıştırılıyor...\nWhen = PreTransaction\nExec = /usr/local/bin/aurshield hook check --fail-on {level}\nAbortOnFail\nNeedsTargets\n"
+        "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n[Action]\nDescription = AurShield güvenlik kontrolü çalıştırılıyor...\nWhen = PreTransaction\nExec = {exec_bin} hook check --fail-on {level}\nAbortOnFail\nNeedsTargets\n"
     )
+}
+
+pub fn build_hook_content(fail_on: &str) -> String {
+    let bin = resolve_aurshield_binary_path();
+    build_hook_content_with_bin(&bin, fail_on)
 }
 
 /// Installs `/etc/pacman.d/hooks/00-aurshield.hook` graphically via Polkit (`pkexec`) so normal users need no terminal.
 pub fn install_hook_with_pkexec(fail_on: &str) -> Result<String, String> {
-    let content = build_hook_content(fail_on);
+    let bin = resolve_aurshield_binary_path();
+    if !Path::new(&bin).is_file() {
+        return Err(
+            "Sistemde kalıcı kurulu `aurshield` ikilisi bulunamadı (/usr/bin/aurshield veya /usr/local/bin/aurshield). Pacman kancasını etkinleştirmek için lütfen AppImage yerine .pkg.tar.zst, AUR veya install.sh ile kurulum yapın."
+                .to_string(),
+        );
+    }
+    let content = build_hook_content_with_bin(&bin, fail_on);
     let tmp = tempfile::NamedTempFile::new()
         .map_err(|e| format!("Geçici dosya oluşturulamadı: {e}"))?;
     fs::write(tmp.path(), content).map_err(|e| format!("Hook dosyası yazılamadı: {e}"))?;
@@ -113,7 +153,7 @@ pub fn install_hook_with_pkexec(fail_on: &str) -> Result<String, String> {
         .status()
         .map_err(|e| {
             format!(
-                "pkexec başlatılamadı ({e}). Terminalde çalıştırabilirsiniz: aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook"
+                "pkexec başlatılamadı ({e}). Terminalde çalıştırabilirsiniz: sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook"
             )
         })?;
 

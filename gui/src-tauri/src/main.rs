@@ -240,13 +240,7 @@ fn get_system_status_cmd() -> SystemStatusDto {
 
 #[tauri::command]
 fn generate_hook_cmd(fail_on: String) -> String {
-    let level = match fail_on.as_str() {
-        "low" | "medium" | "high" | "critical" => fail_on.as_str(),
-        _ => "high",
-    };
-    format!(
-        "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n[Action]\nDescription = AurShield güvenlik kontrolü çalıştırılıyor...\nWhen = PreTransaction\nExec = /usr/local/bin/aurshield hook check --fail-on {level}\nAbortOnFail\nNeedsTargets\n"
-    )
+    aurshield::integration::hook::build_hook_content(&fail_on)
 }
 
 #[tauri::command]

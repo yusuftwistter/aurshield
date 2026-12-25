@@ -7,7 +7,7 @@ pkgdesc="Arch Linux & Arch-based distros antivirus, AUR supply-chain scanner, an
 arch=('x86_64' 'aarch64')
 url="https://github.com/yusuftwistter/aurshield"
 license=('MIT')
-options=('!lto')
+options=('!lto' '!debug')
 makedepends=('cargo' 'git' 'gtk3' 'webkit2gtk-4.1' 'librsvg' 'pkgconf')
 source=("git+https://github.com/yusuftwistter/aurshield.git")
 sha256sums=('SKIP')
@@ -52,7 +52,8 @@ package_aurshield-git() {
 
   cd "$srcdir/aurshield"
   install -Dm755 "target/release/aurshield" "$pkgdir/usr/bin/aurshield"
-  install -Dm644 "hooks/00-aurshield.hook" "$pkgdir/usr/share/aurshield/00-aurshield.hook"
+  sed 's|/usr/local/bin/aurshield|/usr/bin/aurshield|' "hooks/00-aurshield.hook" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/aurshield/00-aurshield.hook"
   install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"

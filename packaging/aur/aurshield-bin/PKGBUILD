@@ -1,0 +1,38 @@
+# Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
+pkgname=aurshield-bin
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/yusuftwistter/aurshield"
+license=('MIT')
+depends=('gcc-libs' 'gtk3' 'webkit2gtk-4.1' 'librsvg')
+optdepends=(
+  'paru: Arch AUR helper integration'
+  'yay: Arch AUR helper integration'
+  'git: AUR git update diff auditing'
+  'libnotify: KDE/GNOME/Wayland desktop threat alerts'
+  'polkit: 1-click GUI installation of Pacman PreTransaction hook'
+  'clamav: optional extra 8M+ malware signature scanning engine'
+  'bubblewrap: optional extra isolated sandbox backend (built-in Rust sandbox works without it)'
+)
+provides=('aurshield' 'aurshield-gui')
+conflicts=('aurshield' 'aurshield-git' 'aurshield-gui-git')
+options=('!strip' '!debug')
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/aurshield-$pkgver-x86_64-linux.tar.gz")
+sha256sums_x86_64=('3ae37b2aa28a13a70a856c4d71a9a36dc8f0b0821258f91bee5264279811e426')
+
+package() {
+  cd "$srcdir/aurshield-$pkgver-x86_64-linux"
+  install -Dm755 "bin/aurshield" "$pkgdir/usr/bin/aurshield"
+  install -Dm755 "bin/aurshield-gui" "$pkgdir/usr/bin/aurshield-gui"
+  sed 's|/usr/local/bin/aurshield|/usr/bin/aurshield|' "hooks/00-aurshield.hook" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/aurshield/00-aurshield.hook"
+  install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
+  sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/aurshield.desktop"
+  install -Dm644 "icon.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aurshield.png"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "README.en.md" "$pkgdir/usr/share/doc/$pkgname/README.en.md"
+}
