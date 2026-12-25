@@ -173,8 +173,24 @@ flowchart LR
   ```
 > **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.2-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
-### Yöntem 2: Arch `PKGBUILD` ile Kurulum (`makepkg`)
-Arch Linux üzerinde `makepkg` ile 3 farklı paket seçeneğinden dilediğinizi kurabilirsiniz (`sudo pacman -S --needed base-devel git` kurulu olmalıdır):
+### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Yayını Sonrası)*
+Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) kaydı tamamlandığında doğrudan aşağıdaki komutlarla kurulabilecektir:
+
+```bash
+# En hızlı — derlemesiz hazır ikili (Önerilen):
+paru -S aurshield-bin
+# veya
+yay -S aurshield-bin
+
+# Kararlı sürüm — kaynak koddan derleyerek:
+paru -S aurshield
+# veya
+yay -S aurshield
+```
+> **Not:** Paket henüz `aur.archlinux.org` sunucusuna yüklenmediği için şu an hemen kurmak üzere **Yöntem 1** veya **Yöntem 3 (`makepkg`)** kullanabilirsiniz. Bakımcılar için AUR yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
+
+### Yöntem 3: Arch `PKGBUILD` ile Yerel Kurulum (`makepkg`)
+Arch Linux üzerinde `makepkg` ile 3 farklı paket seçeneğinden dilediğinizi doğrudan kurabilirsiniz (`sudo pacman -S --needed base-devel git` kurulu olmalıdır):
 
 * **En Hızlı — Derlemesiz Hazır İkili (`aurshield-bin`):**
   ```bash
@@ -197,9 +213,7 @@ Arch Linux üzerinde `makepkg` ile 3 farklı paket seçeneğinden dilediğinizi 
   * **`aurshield-git`:** Sadece CLI, Pacman hook ve YARA kuralları (sunucu/minimal kurulumlar için `webkit2gtk` gerektirmez).
   * **`aurshield-gui-git`:** Tauri v2 masaüstü arayüzü, Sistem Tepsisi, `.desktop` başlatıcı ve uygulama ikonu.
 
-> **AUR Notu:** Resmi AUR (`aur.archlinux.org`) kaydı tamamlandığında doğrudan `paru -S aurshield-bin` veya `yay -S aurshield` ile kurulabilecektir. Bakımcılar için yayınlama adımları: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
-
-### Yöntem 3: Kaynak Koddan Manuel Derleme
+### Yöntem 4: Kaynak Koddan Manuel Derleme
 Ön yüz tamamen çevrimdışı saf HTML/CSS/JS ile yazıldığı için **Node.js / npm kurulumu gerekmez**.
 
 ```bash

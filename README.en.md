@@ -173,8 +173,24 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 > **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.2-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
-### Option 2: Install via Arch `PKGBUILD` (`makepkg`)
-Choose any of the 3 Arch package recipes (requires `sudo pacman -S --needed base-devel git`):
+### Option 2: AUR Helpers (`paru` / `yay`) *(Once Published to AUR)*
+Once uploaded to the official [AUR (`aur.archlinux.org`)](https://aur.archlinux.org), you can install directly with:
+
+```bash
+# Fastest — prebuilt binary (Recommended):
+paru -S aurshield-bin
+# or
+yay -S aurshield-bin
+
+# Stable release — build from source:
+paru -S aurshield
+# or
+yay -S aurshield
+```
+> **Note:** Until the initial push to `aur.archlinux.org` is completed, use **Option 1** or **Option 3 (`makepkg`)** to install immediately. Maintainer upload steps: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
+
+### Option 3: Local Arch `PKGBUILD` (`makepkg`)
+Choose any of the 3 Arch package recipes locally (requires `sudo pacman -S --needed base-devel git`):
 
 * **Fastest — Prebuilt Binary (`aurshield-bin`):**
   ```bash
@@ -197,9 +213,7 @@ Choose any of the 3 Arch package recipes (requires `sudo pacman -S --needed base
   * **`aurshield-git`:** Headless CLI, Pacman hook, and built-in YARA rules (no `webkit2gtk` required).
   * **`aurshield-gui-git`:** Tauri v2 desktop app, System Tray, `.desktop` launcher, and icon.
 
-> **AUR Note:** Once uploaded to official AUR (`aur.archlinux.org`), users will be able to install directly via `paru -S aurshield-bin` or `yay -S aurshield`. Maintainer publishing guide: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
-
-### Option 3: Manual Build from Source
+### Option 4: Manual Build from Source
 No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HTML/CSS/JS.
 
 ```bash
