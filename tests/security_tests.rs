@@ -595,6 +595,96 @@ fn native_rust_sandbox_isolates_home_and_strips_secrets() {
     assert_eq!(parts[2], "native-linux-ns");
 }
 
+#[test]
+fn curated_yara_validator_rejects_html_and_short_noisy_patterns() {
+    use aurshield::analyzer::yara_rules::validate_curated_yara_source;
+
+    assert!(validate_curated_yara_source("<!DOCTYPE html><html>404</html>").is_err());
+    assert!(validate_curated_yara_source("").is_err());
+
+    let noisy_rule = r#"
+rule TooShortNoisy {
+    meta:
+        id = "YARA999"
+    strings:
+        $a = "elf"
+    condition:
+        any of them
+}
+"#;
+    assert!(
+        validate_curated_yara_source(noisy_rule).is_err(),
+        "patterns shorter than 6 bytes must be rejected to prevent false-positive storms"
+    );
+
+    let good_rule = r#"
+rule SafeSpecificThreat {
+    meta:
+        id = "YARA998"
+        severity = "high"
+    strings:
+        $a = "super_specific_malware_beacon_v9"
+    condition:
+        any of them
+}
+"#;
+    let parsed = validate_curated_yara_source(good_rule).expect("valid curated rule must pass");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].id, "YARA998");
+}
+
+#[test]
+fn official_package_fp_shield_suppresses_heuristics_but_keeps_exact_malware() {
+    use aurshield::analyzer::system_scan::apply_official_package_fp_shield;
+    use aurshield::model::{Category, Finding};
+
+    let make = |id: &str, sev: Severity| Finding {
+        rule_id: id.to_string(),
+        severity: sev,
+        category: Category::Obfuscation,
+        title_tr: id.to_string(),
+        title_en: id.to_string(),
+        explanation_tr: String::new(),
+        explanation_en: String::new(),
+        file: Some("/usr/bin/steam-runtime".to_string()),
+        line: None,
+        snippet: None,
+        points: 30,
+    };
+
+    // Heuristic-only alerts on an official signed Arch/CachyOS package are suppressed
+    let heuristics = vec![make("ELF005", Severity::High), make("YARA001", Severity::High)];
+    assert!(apply_official_package_fp_shield(heuristics.clone(), true).is_empty());
+
+    // On an unofficial / AUR / downloaded file, heuristics are kept
+    assert_eq!(apply_official_package_fp_shield(heuristics, false).len(), 2);
+
+    // Exact cryptographic SHA-256 malware signature (SIG001) is NEVER suppressed even on system files
+    let exact_hit = vec![make("SIG001", Severity::Critical), make("ELF005", Severity::High)];
+    let kept = apply_official_package_fp_shield(exact_hit, true);
+    assert!(kept.iter().any(|f| f.rule_id == "SIG001"));
+}
+
+#[test]
+fn protected_system_paths_cannot_be_quarantined_and_atomic_write_works() {
+    use aurshield::analyzer::quarantine::is_protected_system_path;
+    use aurshield::analyzer::sig_db::atomic_write_text;
+
+    assert!(is_protected_system_path("/usr/bin/bash"));
+    assert!(is_protected_system_path("/usr/lib/libc.so.6"));
+    assert!(is_protected_system_path("/etc/pacman.conf"));
+    assert!(is_protected_system_path("/boot/vmlinuz-linux-cachyos"));
+    assert!(is_protected_system_path("/var/lib/pacman/local/test"));
+    assert!(!is_protected_system_path("/home/user/Downloads/dropper.sh"));
+    assert!(!is_protected_system_path("/tmp/suspicious.bin"));
+
+    let tmp = TempDir::new().unwrap();
+    let target = tmp.path().join("db.txt");
+    atomic_write_text(&target, "sha256-line-1\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "sha256-line-1\n");
+    assert!(!target.with_extension("aurshield.tmp").exists());
+}
+
 
 
 

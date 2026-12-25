@@ -10,6 +10,8 @@ pub struct AppSettings {
     pub auto_scan_on_install: bool,
     pub auto_scan_background: bool,
     pub auto_scan_interval_hours: u32,
+    pub auto_update_signatures: bool,
+    pub official_pkg_fp_shield: bool,
     pub notifications_enabled: bool,
     pub typosquatting_protection: bool,
     pub yara_enabled: bool,
@@ -29,6 +31,8 @@ impl Default for AppSettings {
             auto_scan_on_install: true,
             auto_scan_background: false,
             auto_scan_interval_hours: 24,
+            auto_update_signatures: true,
+            official_pkg_fp_shield: true,
             notifications_enabled: true,
             typosquatting_protection: true,
             yara_enabled: true,
@@ -100,6 +104,9 @@ impl AppSettings {
         fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fs::write(config_file_path(), json)
+        let target = config_file_path();
+        let tmp = target.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, target)
     }
 }

@@ -63,6 +63,7 @@ struct ScanState {
     apps_checked: usize,
     findings: Vec<Finding>,
     locations: Vec<String>,
+    foreign_pkgs_cache: Option<std::collections::HashSet<String>>,
 }
 
 impl ScanState {
@@ -73,6 +74,7 @@ impl ScanState {
             apps_checked: 0,
             findings: Vec::new(),
             locations: Vec::new(),
+            foreign_pkgs_cache: None,
         }
     }
 
@@ -83,12 +85,83 @@ impl ScanState {
                 return true;
             }
         }
-        // Always skip AurShield's own quarantine vault to avoid re-flagging isolated malware
-        if s.contains("aurshield/quarantine") {
+        // Always skip AurShield's own vault, rulepack, signature DB, and binaries to prevent self false-positives
+        if s.contains("aurshield/quarantine")
+            || s.contains("aurshield/rules")
+            || s.contains("aurshield/db")
+        {
             return true;
+        }
+        if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+            if matches!(fname, "aurshield" | "aurshield-gui") {
+                return true;
+            }
         }
         false
     }
+
+    /// Returns true if `path` belongs to an official cryptographically signed Arch/CachyOS repo package
+    /// (owned by pacman and NOT a foreign/AUR package). Only called lazily when a heuristic hit occurs.
+    fn is_official_signed_pacman_file(&mut self, path: &Path) -> bool {
+        let Ok(out) = Command::new("pacman").args(["-Qoq"]).arg(path).output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let pkg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if pkg.is_empty() {
+            return false;
+        }
+        if self.foreign_pkgs_cache.is_none() {
+            let mut set = std::collections::HashSet::new();
+            if let Ok(qm) = Command::new("pacman").arg("-Qmq").output() {
+                if qm.status.success() {
+                    for line in String::from_utf8_lossy(&qm.stdout).lines() {
+                        let name = line.trim();
+                        if !name.is_empty() {
+                            set.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+            self.foreign_pkgs_cache = Some(set);
+        }
+        !self
+            .foreign_pkgs_cache
+            .as_ref()
+            .map(|s| s.contains(&pkg))
+            .unwrap_or(false)
+    }
+}
+
+/// Suppresses noisy heuristic/entropy/YARA alerts on official cryptographically signed Arch/CachyOS
+/// packages (e.g. Steam/Proton, compilers, core system libs) while ALWAYS keeping exact malware
+/// signature hits (`SIG001` / `CLAM001`).
+pub fn apply_official_package_fp_shield(
+    findings: Vec<Finding>,
+    is_official_pkg: bool,
+) -> Vec<Finding> {
+    if !is_official_pkg || findings.is_empty() {
+        return findings;
+    }
+    let has_exact_signature_hit = findings
+        .iter()
+        .any(|f| matches!(f.rule_id.as_str(), "SIG001" | "CLAM001"));
+    if has_exact_signature_hit {
+        return findings;
+    }
+
+    findings
+        .into_iter()
+        .filter(|f| {
+            let id = f.rule_id.as_str();
+            let is_heuristic = id.starts_with("ELF")
+                || id.starts_with("YARA")
+                || matches!(id, "AV004" | "AV005");
+            !is_heuristic
+        })
+        .collect()
 }
 
 /// Runs a full antivirus scan in the requested mode and logs the result to scan history.
@@ -467,6 +540,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     }
 
     state.files_scanned += 1;
+    let start_idx = state.findings.len();
 
     // 0. Embedded offline SHA-256 signature DB check (EICAR + MalwareBazaar feed, zero ClamAV needed)
     if size <= 32 * 1024 * 1024 {
@@ -486,70 +560,72 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
             }
             state.findings.extend(found);
         }
-        return;
-    }
-
-    // Read small header to distinguish ELF binary / AppImage vs text/script
-    let Ok(mut file) = File::open(path) else {
-        return;
-    };
-    let mut header = [0u8; 4];
-    let n = file.read(&mut header).unwrap_or(0);
-    if n == 0 {
-        return;
-    }
-
-    // 2. ELF Executable & AppImage inspection (un-sandboxed Linux executables)
-    if (n >= 4 && header == *b"\x7fELF") || is_appimage {
-        let max_read = if is_appimage {
-            32 * 1024 * 1024
-        } else {
-            MAX_ELF_FILE_BYTES
-        };
-        let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
-        bytes.extend_from_slice(&header[..n]);
-        let mut limited = file.take(max_read.saturating_sub(n as u64));
-        if limited.read_to_end(&mut bytes).is_ok() {
-            scan_elf_standalone(state, &display_path, &bytes);
-            for f in crate::analyzer::elf_deep::analyze_elf_deep(&display_path, &bytes) {
-                // Avoid duplicate hits with AV003/AV004/AV005
-                if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
-                    state.findings.push(f);
+    } else if let Ok(mut file) = File::open(path) {
+        let mut header = [0u8; 4];
+        let n = file.read(&mut header).unwrap_or(0);
+        if n > 0 {
+            // 2. ELF Executable & AppImage inspection (un-sandboxed Linux executables)
+            if (n >= 4 && header == *b"\x7fELF") || is_appimage {
+                let max_read = if is_appimage {
+                    32 * 1024 * 1024
+                } else {
+                    MAX_ELF_FILE_BYTES
+                };
+                let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
+                bytes.extend_from_slice(&header[..n]);
+                let mut limited = file.take(max_read.saturating_sub(n as u64));
+                if limited.read_to_end(&mut bytes).is_ok() {
+                    scan_elf_standalone(state, &display_path, &bytes);
+                    for f in crate::analyzer::elf_deep::analyze_elf_deep(&display_path, &bytes) {
+                        // Avoid duplicate hits with AV003/AV004/AV005
+                        if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
+                            state.findings.push(f);
+                        }
+                    }
+                    state
+                        .findings
+                        .extend(crate::analyzer::sig_db::check_text_iocs_local(
+                            &display_path,
+                            &String::from_utf8_lossy(&bytes),
+                        ));
+                    if state.settings.yara_enabled {
+                        state
+                            .findings
+                            .extend(scan_bytes_with_yara(&display_path, &bytes));
+                    }
+                }
+            } else {
+                // 3. Text / Script / Desktop Entry / Service file inspection
+                let is_script_like = is_scannable_text_name(fname)
+                    || (n >= 2 && header[0] == b'#' && header[1] == b'!');
+                if is_script_like && size <= MAX_TEXT_FILE_BYTES {
+                    if let Ok(content) = fs::read_to_string(path) {
+                        let is_install = fname.ends_with(".install");
+                        let mut found = scan_script_content(&display_path, &content, is_install);
+                        found.extend(crate::analyzer::sig_db::check_text_iocs_local(
+                            &display_path,
+                            &content,
+                        ));
+                        if fname.ends_with(".desktop") {
+                            found.extend(scan_desktop_entry(&display_path, &content));
+                        }
+                        if state.settings.yara_enabled {
+                            found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
+                        }
+                        state.findings.extend(found);
+                    }
                 }
             }
-            state
-                .findings
-                .extend(crate::analyzer::sig_db::check_text_iocs_local(
-                    &display_path,
-                    &String::from_utf8_lossy(&bytes),
-                ));
-            if state.settings.yara_enabled {
-                state
-                    .findings
-                    .extend(scan_bytes_with_yara(&display_path, &bytes));
-            }
         }
-        return;
     }
 
-    // 3. Text / Script / Desktop Entry / Service file inspection
-    let is_script_like =
-        is_scannable_text_name(fname) || (n >= 2 && header[0] == b'#' && header[1] == b'!');
-    if is_script_like && size <= MAX_TEXT_FILE_BYTES {
-        if let Ok(content) = fs::read_to_string(path) {
-            let is_install = fname.ends_with(".install");
-            let mut found = scan_script_content(&display_path, &content, is_install);
-            found.extend(crate::analyzer::sig_db::check_text_iocs_local(
-                &display_path,
-                &content,
-            ));
-            if fname.ends_with(".desktop") {
-                found.extend(scan_desktop_entry(&display_path, &content));
-            }
-            if state.settings.yara_enabled {
-                found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
-            }
-            state.findings.extend(found);
+    // Apply Official Arch/CachyOS Signed Package False-Positive Shield lazily when heuristic hits occur
+    if state.settings.official_pkg_fp_shield && state.findings.len() > start_idx {
+        let is_official = state.is_official_signed_pacman_file(path);
+        if is_official {
+            let file_hits: Vec<Finding> = state.findings.drain(start_idx..).collect();
+            let filtered = apply_official_package_fp_shield(file_hits, true);
+            state.findings.extend(filtered);
         }
     }
 }

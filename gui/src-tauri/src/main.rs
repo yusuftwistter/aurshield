@@ -538,6 +538,15 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             let _ = tray.build(app);
+
+            // Silent, atomic, max-once-per-24h background signature refresh (never blocks UI, never deletes files)
+            std::thread::spawn(|| {
+                let settings = aurshield::settings::AppSettings::load();
+                if settings.auto_update_signatures {
+                    let _ = aurshield::analyzer::sig_db::maybe_auto_update_if_stale(24);
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

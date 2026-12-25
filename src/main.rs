@@ -146,8 +146,12 @@ enum Commands {
         action: QuarantineAction,
     },
 
-    /// Yerleşik virüs imza veritabanını (MalwareBazaar/Feodo/URLhaus) ve varsa ClamAV'ı günceller
-    UpdateDb,
+    /// Yerleşik virüs imza veritabanını (SHA-256/C2/URLhaus + seçilmiş YARA) ve varsa ClamAV'ı günceller
+    UpdateDb {
+        /// Yalnızca veritabanı 24 saatten eskiyse ve otomatik güncelleme açıksa sessizce günceller
+        #[arg(long)]
+        if_stale: bool,
+    },
 
     /// Yerel bir AUR paketini ağsız ve $HOME gizli izole ortamda (Dahili Rust Sandbox veya bwrap) derler
     Sandbox {
@@ -541,9 +545,25 @@ fn main() {
             }
         }
 
-        Commands::UpdateDb => {
+        Commands::UpdateDb { if_stale } => {
+            if if_stale {
+                let settings = aurshield::settings::AppSettings::load();
+                if !settings.auto_update_signatures {
+                    return;
+                }
+                if let Some(Ok(st)) = aurshield::analyzer::sig_db::maybe_auto_update_if_stale(24) {
+                    println!(
+                        "{} Otomatik güncelleme tamamlandı: {} SHA-256, {} C2 IP, {} alan adı.",
+                        "[İMZA DB]".green().bold(),
+                        st.hash_count,
+                        st.bad_ip_count,
+                        st.bad_domain_count
+                    );
+                }
+                return;
+            }
             println!(
-                "{} Yerleşik virüs imza veritabanı güncelleniyor (MalwareBazaar + Feodo C2 + URLhaus)...",
+                "{} Yerleşik virüs imza veritabanı atomik olarak güncelleniyor (SHA-256 + C2 IP + URLhaus + YARA)...",
                 "[İMZA DB]".cyan().bold()
             );
             match aurshield::analyzer::sig_db::update_local_signature_db() {

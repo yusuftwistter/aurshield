@@ -9,6 +9,8 @@ let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
   auto_scan_interval_hours: 24,
+  auto_update_signatures: true,
+  official_pkg_fp_shield: true,
   notifications_enabled: true,
   typosquatting_protection: true,
   yara_enabled: true,
@@ -120,6 +122,11 @@ const I18N = {
     setTypoDesc: 'Popüler programların adını taklit eden zararlı paketleri tespit edip uyarır.',
     setYara: 'YARA Zararlı İmza Motoru',
     setYaraDesc: '14 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.',
+    setAutoUpdateDb: 'Otomatik Güvenli İmza Güncellemesi (Günde 1 Kez)',
+    setAutoUpdateDbDesc: 'Yalnızca doğrulanmış SHA-256 / C2 IP / URLhaus imzalarını ve seçilmiş AurShield YARA kurallarını atomik (bozulmaz) biçimde arka planda yeniler.',
+    setFpShield: 'Resmi Paket Yanlış-Alarm Kalkanı (Arch / CachyOS)',
+    setFpShieldDesc: 'Resmi imzalı Arch/CachyOS paketlerinde (Steam, Proton, derleyiciler vb.) sezgisel yanlış alarmları bastırır; kesin SHA-256 virüs eşleşmelerini asla atlamaz.',
+    noAutoDeleteGuarantee: '✓ Güvenlik Garantisi: AurShield hiçbir dosyayı siz onaylamadan asla otomatik silmez veya karantinaya taşımaz; kritik sistem dizinleri (/usr, /etc, /lib, /boot) kilitlidir.',
     setClamav: 'Yerleşik Virüs İmza Veritabanı & ClamAV',
     setClamavDesc: 'Ek yazılım gerekmeden yerleşik SHA-256 / C2 IP / zararlı alan adı imzalarını çevrimdışı tarar (ClamAV kuruluysa ek katman olarak çalışır).',
     updateDbBtn: 'İmzaları Güncelle',
@@ -253,6 +260,11 @@ const I18N = {
     setTypoDesc: 'Warns you when a package mimics the name of a popular app.',
     setYara: 'YARA Signature Engine',
     setYaraDesc: 'Scans 14 built-in Linux malware rules + custom (~/.config/aurshield/rules/*.yar) rules.',
+    setAutoUpdateDb: 'Safe Automatic Signature Updates (Daily)',
+    setAutoUpdateDbDesc: 'Silently updates verified SHA-256 / C2 IP / URLhaus feeds and curated AurShield YARA rules atomically in the background.',
+    setFpShield: 'Official Package False-Positive Shield (Arch / CachyOS)',
+    setFpShieldDesc: 'Suppresses heuristic false alarms on signed official Arch/CachyOS packages (Steam, Proton, compilers) while never skipping exact SHA-256 malware matches.',
+    noAutoDeleteGuarantee: '✓ Safety Guarantee: AurShield never auto-deletes or auto-quarantines any file without your approval; critical OS paths (/usr, /etc, /lib, /boot) are locked.',
     setClamav: 'Built-in Malware Signature DB & ClamAV',
     setClamavDesc: 'Scans offline SHA-256, C2 IP, and malicious domain feeds with zero extra packages (ClamAV acts as an optional bonus layer if installed).',
     updateDbBtn: 'Update Signatures',
@@ -370,7 +382,8 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
     const title = lang === 'tr' ? f.title_tr : f.title_en;
     const explain = lang === 'tr' ? f.explanation_tr : f.explanation_en;
     const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : 'AUR';
-    const canQuarantine = allowQuarantine && f.file && f.file.startsWith('/') && !f.file.startsWith('/etc/ld.so');
+    const isProtectedSys = f.file && ['/bin/', '/sbin/', '/lib/', '/lib64/', '/usr/bin/', '/usr/lib/', '/usr/lib32/', '/usr/share/', '/boot/', '/etc/', '/proc/', '/sys/', '/dev/', '/var/lib/pacman/'].some(p => f.file.startsWith(p));
+    const canQuarantine = allowQuarantine && f.file && f.file.startsWith('/') && !isProtectedSys;
 
     return `
       <article class="reason-item">
@@ -727,6 +740,10 @@ function syncSettingsForm(s) {
   };
   document.getElementById('opt-auto-bg').checked = Boolean(currentSettings.auto_scan_background);
   document.getElementById('opt-interval').value = String(currentSettings.auto_scan_interval_hours || 24);
+  const autoUpdEl = document.getElementById('opt-auto-update-db');
+  if (autoUpdEl) autoUpdEl.checked = currentSettings.auto_update_signatures !== false;
+  const fpEl = document.getElementById('opt-fp-shield');
+  if (fpEl) fpEl.checked = currentSettings.official_pkg_fp_shield !== false;
   document.getElementById('opt-notify').checked = Boolean(currentSettings.notifications_enabled);
   document.getElementById('opt-auto-install').checked = Boolean(currentSettings.auto_scan_on_install);
   document.getElementById('opt-typo').checked = Boolean(currentSettings.typosquatting_protection);
@@ -760,6 +777,8 @@ async function persistCurrentSettings(showMessage = true) {
     ...currentSettings,
     auto_scan_background: document.getElementById('opt-auto-bg').checked,
     auto_scan_interval_hours: Number(document.getElementById('opt-interval').value),
+    auto_update_signatures: document.getElementById('opt-auto-update-db')?.checked ?? true,
+    official_pkg_fp_shield: document.getElementById('opt-fp-shield')?.checked ?? true,
     notifications_enabled: document.getElementById('opt-notify').checked,
     auto_scan_on_install: document.getElementById('opt-auto-install').checked,
     typosquatting_protection: document.getElementById('opt-typo').checked,

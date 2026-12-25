@@ -132,7 +132,10 @@ flowchart LR
 | **`CLAM001` (Optional ClamAV)** | Not required; if `clamav` is already installed on your system, AurShield automatically uses its 8M+ signatures as an extra bonus layer |
 | **`AS601` – `AS603`** | SHA-256 reputation lookups against **abuse.ch MalwareBazaar** and optional **VirusTotal v3** |
 
-> **100% Standalone Out-of-the-Box:** AurShield ships with its own built-in signature DB updater, 14 YARA rules, deep ELF/entropy engine, live `/proc` memory scanner, and native Linux namespace sandbox — **no ClamAV or bubblewrap installation required**.
+> **100% Standalone & Zero-Drama Safety:**
+> - **Zero extra packages required:** Ships with a built-in **154,000+ IOC** signature DB updater, 14 YARA rules, deep ELF/entropy analyzer, live `/proc` scanner, and native Linux namespace sandbox — no ClamAV or bubblewrap required.
+> - **Never auto-deletes files:** AurShield never deletes or quarantines files without explicit user approval, and critical OS directories (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked against quarantine.
+> - **Atomic Daily Updates & Official Package FP Shield:** Feeds update atomically (`.tmp` → `rename`) at most once per 24h; heuristic false alarms on official signed Arch/CachyOS packages (Steam, Proton, compilers) are automatically suppressed while exact SHA-256 malware matches are never skipped.
 
 ---
 
@@ -247,7 +250,7 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 ## Development & Testing
 
 ```bash
-# Run full security test suite (21 integration tests)
+# Run full security test suite (24 integration tests)
 cargo test --workspace
 
 # Launch the Tauri v2 desktop app in dev mode

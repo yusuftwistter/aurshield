@@ -194,15 +194,72 @@ pub fn parse_yara_source(src: &str) -> Vec<YaraRule> {
     rules
 }
 
-pub fn load_all_rules() -> &'static [YaraRule] {
-    static LOADED: OnceLock<Vec<YaraRule>> = OnceLock::new();
-    LOADED.get_or_init(|| {
-        let mut all = parse_yara_source(BUILTIN_YARA_RULES);
-        if let Some(user_dir) = user_rules_dir() {
-            all.extend(load_rules_from_dir(&user_dir));
+/// Validates a downloaded curated YARA rulepack before saving it to disk so corrupted
+/// or overly broad rules (short patterns < 6 bytes) can never cause crashes or false-positive storms.
+pub fn validate_curated_yara_source(src: &str) -> Result<Vec<YaraRule>, String> {
+    let trimmed = src.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("<!DOCTYPE")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("<HTML")
+    {
+        return Err("Geçersiz YARA kural yanıtı (HTML veya boş içerik).".to_string());
+    }
+    let rules = parse_yara_source(trimmed);
+    if rules.is_empty() {
+        return Err("İndirilen dosyada geçerli YARA kuralı bulunamadı.".to_string());
+    }
+    if rules.len() > 500 {
+        return Err(format!(
+            "Güvenlik sınırı aşıldı: {} kural (en fazla 500 izin verilir).",
+            rules.len()
+        ));
+    }
+    for rule in &rules {
+        for pat in &rule.strings {
+            if pat.needle.len() < 6 {
+                return Err(format!(
+                    "'{}' kuralında yanlış alarma yol açabilecek çok kısa desen (<6 bayt) reddedildi.",
+                    rule.name
+                ));
+            }
         }
-        all
-    })
+    }
+    Ok(rules)
+}
+
+fn load_rules_fresh() -> Vec<YaraRule> {
+    let mut by_id: std::collections::BTreeMap<String, YaraRule> = std::collections::BTreeMap::new();
+    for r in parse_yara_source(BUILTIN_YARA_RULES) {
+        by_id.insert(r.id.clone(), r);
+    }
+    if let Some(user_dir) = user_rules_dir() {
+        for r in load_rules_from_dir(&user_dir) {
+            by_id.insert(r.id.clone(), r);
+        }
+    }
+    by_id.into_values().collect()
+}
+
+fn rule_store() -> &'static std::sync::RwLock<Vec<YaraRule>> {
+    static LOADED: OnceLock<std::sync::RwLock<Vec<YaraRule>>> = OnceLock::new();
+    LOADED.get_or_init(|| std::sync::RwLock::new(load_rules_fresh()))
+}
+
+pub fn load_all_rules() -> Vec<YaraRule> {
+    rule_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| load_rules_fresh())
+}
+
+pub fn reload_yara_rules() -> usize {
+    let fresh = load_rules_fresh();
+    let count = fresh.len();
+    if let Ok(mut guard) = rule_store().write() {
+        *guard = fresh;
+    }
+    count
 }
 
 pub fn load_rules_from_dir(dir: &Path) -> Vec<YaraRule> {
@@ -221,14 +278,18 @@ pub fn load_rules_from_dir(dir: &Path) -> Vec<YaraRule> {
     rules
 }
 
-fn user_rules_dir() -> Option<PathBuf> {
+pub fn user_rules_dir() -> Option<PathBuf> {
     env::var("HOME")
         .ok()
         .map(|h| PathBuf::from(h).join(".config/aurshield/rules"))
 }
 
 pub fn scan_bytes_with_yara(filename: &str, data: &[u8]) -> Vec<Finding> {
-    scan_bytes_with_ruleset(filename, data, load_all_rules())
+    if let Ok(guard) = rule_store().read() {
+        scan_bytes_with_ruleset(filename, data, &guard)
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) -> Vec<Finding> {

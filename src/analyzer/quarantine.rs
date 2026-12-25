@@ -65,14 +65,44 @@ pub fn list_quarantine() -> Vec<QuarantineEntry> {
         .unwrap_or_default()
 }
 
+/// Returns true if a path resides in a critical OS-managed directory that must never be moved to quarantine.
+pub fn is_protected_system_path(abs_path: &str) -> bool {
+    const PROTECTED_PREFIXES: &[&str] = &[
+        "/bin/",
+        "/sbin/",
+        "/lib/",
+        "/lib64/",
+        "/usr/bin/",
+        "/usr/lib/",
+        "/usr/lib32/",
+        "/usr/share/",
+        "/boot/",
+        "/etc/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/var/lib/pacman/",
+    ];
+    PROTECTED_PREFIXES
+        .iter()
+        .any(|prefix| abs_path.starts_with(prefix))
+}
+
+fn atomic_write_json(path: &Path, content: &str) -> Result<(), io::Error> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)
+}
+
 fn save_manifest(entries: &[QuarantineEntry]) -> Result<(), io::Error> {
     fs::create_dir_all(quarantine_dir())?;
     let json = serde_json::to_string_pretty(entries)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(manifest_path(), json)
+    atomic_write_json(&manifest_path(), &json)
 }
 
 /// Safely moves a suspicious file into the AurShield quarantine vault and strips execute bits.
+/// AurShield NEVER calls this automatically — it requires explicit user confirmation.
 pub fn quarantine_file(path: &Path, reason: &str) -> Result<QuarantineEntry, QuarantineError> {
     if !path.is_file() {
         return Err(QuarantineError::NotFound(path.display().to_string()));
@@ -82,10 +112,8 @@ pub fn quarantine_file(path: &Path, reason: &str) -> Result<QuarantineEntry, Qua
     let abs_str = abs.to_string_lossy().to_string();
 
     // Never quarantine critical system root files by mistake
-    for protected in ["/bin/", "/sbin/", "/usr/bin/", "/usr/lib/", "/boot/"] {
-        if abs_str.starts_with(protected) {
-            return Err(QuarantineError::ProtectedPath(abs_str));
-        }
+    if is_protected_system_path(&abs_str) {
+        return Err(QuarantineError::ProtectedPath(abs_str));
     }
 
     let sha256 = sha256_file(&abs)?;

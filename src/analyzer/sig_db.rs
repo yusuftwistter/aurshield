@@ -28,6 +28,15 @@ const BAD_DOMAIN_FEED_URLS: &[&str] = &[
     "https://curbengh.github.io/malware-filter/urlhaus-filter-hosts.txt",
 ];
 
+/// Curated AurShield YARA pack (validated before write so broken or overly broad rules are rejected).
+const CURATED_YARA_FEED_URL: &str =
+    "https://raw.githubusercontent.com/yusuftwistter/aurshield/main/rules/arch_linux_threats.yar";
+
+const MAX_FEED_BYTES: usize = 16 * 1024 * 1024; // 16 MiB cap against runaway downloads
+const MAX_HASH_ENTRIES: usize = 300_000;
+const MAX_IP_ENTRIES: usize = 100_000;
+const MAX_DOMAIN_ENTRIES: usize = 100_000;
+
 /// Standard EICAR antivirus test string SHA-256 (lets users safely verify antivirus detection offline).
 pub const EICAR_SHA256: &str = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";
 
@@ -37,6 +46,8 @@ pub struct LocalSigDbStatus {
     pub bad_ip_count: usize,
     pub bad_domain_count: usize,
     pub last_updated: Option<String>,
+    #[serde(default)]
+    pub last_updated_epoch: Option<i64>,
     pub db_dir: String,
 }
 
@@ -46,6 +57,7 @@ pub struct LocalSigDb {
     pub bad_ips: HashSet<String>,
     pub bad_domains: HashSet<String>,
     pub last_updated: Option<String>,
+    pub last_updated_epoch: Option<i64>,
 }
 
 impl Default for LocalSigDb {
@@ -57,6 +69,7 @@ impl Default for LocalSigDb {
             bad_ips: HashSet::new(),
             bad_domains: HashSet::new(),
             last_updated: None,
+            last_updated_epoch: None,
         }
     }
 }
@@ -81,6 +94,24 @@ fn meta_file() -> PathBuf {
     db_dir().join("meta.json")
 }
 
+/// Writes to a sibling `.tmp` file first and atomically renames it into place so
+/// an interrupted network download or crash can never corrupt an existing working database.
+pub fn atomic_write_text(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("aurshield.tmp");
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 static GLOBAL_DB: OnceLock<RwLock<LocalSigDb>> = OnceLock::new();
 
 fn global_db() -> &'static RwLock<LocalSigDb> {
@@ -92,17 +123,21 @@ impl LocalSigDb {
         let mut db = Self::default();
 
         if let Ok(raw) = fs::read_to_string(hashes_file()) {
-            db.hashes.extend(parse_sha256_feed(&raw));
+            db.hashes
+                .extend(parse_sha256_feed(&raw).into_iter().take(MAX_HASH_ENTRIES));
         }
         if let Ok(raw) = fs::read_to_string(ips_file()) {
-            db.bad_ips.extend(parse_ip_feed(&raw));
+            db.bad_ips
+                .extend(parse_ip_feed(&raw).into_iter().take(MAX_IP_ENTRIES));
         }
         if let Ok(raw) = fs::read_to_string(domains_file()) {
-            db.bad_domains.extend(parse_hostfile_feed(&raw));
+            db.bad_domains
+                .extend(parse_hostfile_feed(&raw).into_iter().take(MAX_DOMAIN_ENTRIES));
         }
         if let Ok(raw) = fs::read_to_string(meta_file()) {
             if let Ok(meta) = serde_json::from_str::<LocalSigDbStatus>(&raw) {
                 db.last_updated = meta.last_updated;
+                db.last_updated_epoch = meta.last_updated_epoch;
             }
         }
         db
@@ -114,6 +149,7 @@ impl LocalSigDb {
             bad_ip_count: self.bad_ips.len(),
             bad_domain_count: self.bad_domains.len(),
             last_updated: self.last_updated.clone(),
+            last_updated_epoch: self.last_updated_epoch,
             db_dir: db_dir().display().to_string(),
         }
     }
@@ -240,7 +276,7 @@ pub fn check_text_iocs_local(display_path: &str, text: &str) -> Vec<Finding> {
 }
 
 /// Downloads fresh open-source malware SHA-256 (131K+), C2 IP (20K+), and malicious domain (2.9K+) feeds
-/// directly in pure Rust without requiring ClamAV, API keys, or root privileges.
+/// directly in pure Rust using atomic `.tmp` -> rename swaps (zero risk of corrupting the local DB).
 pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
     let http = Client::builder()
         .user_agent(concat!("aurshield/", env!("CARGO_PKG_VERSION")))
@@ -253,16 +289,21 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
     let mut fetched_any = false;
     let mut errors = Vec::new();
 
-    // 1. Malware SHA-256 hashes (try primary mirror, then fallback)
+    // 1. Malware SHA-256 hashes (atomic write + size/count safety cap)
     for url in SHA256_FEED_URLS {
         match http.get(*url).send() {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(text) = resp.text() {
-                    let parsed = parse_sha256_feed(&text);
-                    if !parsed.is_empty() {
-                        let _ = fs::write(hashes_file(), parsed.join("\n"));
-                        fetched_any = true;
-                        break;
+                    if text.len() <= MAX_FEED_BYTES {
+                        let parsed: Vec<String> = parse_sha256_feed(&text)
+                            .into_iter()
+                            .take(MAX_HASH_ENTRIES)
+                            .collect();
+                        if !parsed.is_empty() {
+                            let _ = atomic_write_text(&hashes_file(), &parsed.join("\n"));
+                            fetched_any = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -271,14 +312,15 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
         }
     }
 
-    // 2. Malicious C2 / attacker IP feeds (merge all reachable feeds)
+    // 2. Malicious C2 / attacker IP feeds (merge all reachable feeds, atomic write)
     let mut merged_ips = HashSet::new();
     for url in BAD_IP_FEED_URLS {
         match http.get(*url).send() {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(text) = resp.text() {
-                    let parsed = parse_ip_feed(&text);
-                    merged_ips.extend(parsed);
+                    if text.len() <= MAX_FEED_BYTES {
+                        merged_ips.extend(parse_ip_feed(&text).into_iter().take(MAX_IP_ENTRIES));
+                    }
                 }
             }
             Ok(resp) => errors.push(format!("IP feed HTTP {}", resp.status())),
@@ -286,22 +328,27 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
         }
     }
     if !merged_ips.is_empty() {
-        let mut ip_list: Vec<String> = merged_ips.into_iter().collect();
+        let mut ip_list: Vec<String> = merged_ips.into_iter().take(MAX_IP_ENTRIES).collect();
         ip_list.sort_unstable();
-        let _ = fs::write(ips_file(), ip_list.join("\n"));
+        let _ = atomic_write_text(&ips_file(), &ip_list.join("\n"));
         fetched_any = true;
     }
 
-    // 3. URLhaus malicious domain hostfile (try primary mirror, then fallback)
+    // 3. URLhaus malicious domain hostfile (atomic write)
     for url in BAD_DOMAIN_FEED_URLS {
         match http.get(*url).send() {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(text) = resp.text() {
-                    let parsed = parse_hostfile_feed(&text);
-                    if !parsed.is_empty() {
-                        let _ = fs::write(domains_file(), parsed.join("\n"));
-                        fetched_any = true;
-                        break;
+                    if text.len() <= MAX_FEED_BYTES {
+                        let parsed: Vec<String> = parse_hostfile_feed(&text)
+                            .into_iter()
+                            .take(MAX_DOMAIN_ENTRIES)
+                            .collect();
+                        if !parsed.is_empty() {
+                            let _ = atomic_write_text(&domains_file(), &parsed.join("\n"));
+                            fetched_any = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -310,6 +357,9 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
         }
     }
 
+    // 4. Best-effort curated AurShield YARA rules update (validated before writing; never fails main DB update)
+    let _ = update_curated_yara_rules();
+
     if !fetched_any {
         return Err(format!(
             "İmza kaynaklarına erişilemedi ({})",
@@ -317,12 +367,14 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
         ));
     }
 
+    let now = Utc::now();
     let mut refreshed = LocalSigDb::load_from_disk();
-    refreshed.last_updated = Some(Utc::now().format("%Y-%m-%d %H:%M UTC").to_string());
+    refreshed.last_updated = Some(now.format("%Y-%m-%d %H:%M UTC").to_string());
+    refreshed.last_updated_epoch = Some(now.timestamp());
     let status = refreshed.status();
 
     if let Ok(json) = serde_json::to_string_pretty(&status) {
-        let _ = fs::write(meta_file(), json);
+        let _ = atomic_write_text(&meta_file(), &json);
     }
 
     if let Ok(mut guard) = global_db().write() {
@@ -330,6 +382,63 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
     }
 
     Ok(status)
+}
+
+/// Fetches ONLY AurShield's curated, syntax-validated YARA rulepack (never random noisy 3rd-party YARA dumps).
+/// Rejects invalid or overly broad (<6 byte pattern) rules and swaps atomically.
+pub fn update_curated_yara_rules() -> Result<usize, String> {
+    let url = std::env::var("AURSHIELD_YARA_FEED_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| CURATED_YARA_FEED_URL.to_string());
+
+    let http = Client::builder()
+        .user_agent(concat!("aurshield/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP istemcisi başlatılamadı: {e}"))?;
+
+    let resp = http
+        .get(&url)
+        .send()
+        .map_err(|e| format!("Kural kaynağına erişilemedi: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("YARA kural kaynağı HTTP {}", resp.status()));
+    }
+    let text = resp
+        .text()
+        .map_err(|e| format!("YARA kural yanıtı okunamadı: {e}"))?;
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("YARA kural dosyası 2 MiB güvenlik sınırını aşıyor.".to_string());
+    }
+
+    // Strictly validate syntax and minimum pattern length BEFORE saving to disk
+    let validated = crate::analyzer::yara_rules::validate_curated_yara_source(&text)?;
+
+    let Some(rules_dir) = crate::analyzer::yara_rules::user_rules_dir() else {
+        return Ok(validated.len());
+    };
+    let target = rules_dir.join("aurshield_curated.yar");
+    atomic_write_text(&target, &text)
+        .map_err(|e| format!("YARA kural dosyası yazılamadı: {e}"))?;
+
+    let total = crate::analyzer::yara_rules::reload_yara_rules();
+    Ok(total)
+}
+
+/// Checks if the local signature DB is older than `min_age_hours` and updates it silently if stale.
+/// Returns `None` if already fresh (zero network traffic).
+pub fn maybe_auto_update_if_stale(min_age_hours: u64) -> Option<Result<LocalSigDbStatus, String>> {
+    let st = get_local_sig_db_status();
+    let now_epoch = Utc::now().timestamp();
+    let min_age_secs = (min_age_hours as i64).saturating_mul(3600);
+
+    if let Some(last_epoch) = st.last_updated_epoch {
+        if st.hash_count > 100 && now_epoch.saturating_sub(last_epoch) < min_age_secs {
+            return None;
+        }
+    }
+    Some(update_local_signature_db())
 }
 
 pub fn parse_sha256_feed(raw: &str) -> Vec<String> {

@@ -36,7 +36,7 @@ pub fn timer_unit_path() -> PathBuf {
 
 pub fn build_service_unit(exec_bin: &str) -> String {
     format!(
-        "[Unit]\nDescription=AurShield Otomatik Arka Plan Güvenlik Taraması\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStart={exec_bin} av quick\nNice=10\nIOSchedulingClass=idle\n"
+        "[Unit]\nDescription=AurShield Otomatik Arka Plan Güvenlik Taraması\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStartPre=-{exec_bin} update-db --if-stale\nExecStart={exec_bin} av quick\nNice=10\nIOSchedulingClass=idle\n"
     )
 }
 

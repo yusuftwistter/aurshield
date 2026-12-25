@@ -132,7 +132,10 @@ flowchart LR
 | **`CLAM001` (İsteğe Bağlı ClamAV)** | Ek paket kurulumu gerekmez; ancak sistemde `clamav` zaten kuruluysa 8+ milyon imzayla otomatik ek katman olarak çalışır |
 | **`AS601` – `AS603`** | SHA-256 parmak izi ile **abuse.ch MalwareBazaar** ve isteğe bağlı **VirusTotal** tehdit istihbaratı eşleşmeleri |
 
-> **%100 Bağımsız Çalışma:** AurShield kurulduğu anda **ClamAV veya bubblewrap gibi hiçbir ek yazılım yüklemeden** yerleşik imza veritabanı, 14 YARA kuralı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı ve dahili Linux namespace sandbox ile tam korumaya hazırdır.
+> **%100 Bağımsız & Güvenli Çalışma:**
+> - **Ek paket gerekmez:** ClamAV veya bubblewrap kurmadan yerleşik **154.000+ imzalı** veritabanı, 14 YARA kuralı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı ve dahili Linux namespace sandbox kutudan çıktığı anda çalışır.
+> - **Asla otomatik silmez:** AurShield hiçbir dosyayı siz onaylamadan otomatik silmez veya karantinaya taşımaz; `/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman` gibi sistem dizinleri kilitlidir.
+> - **Atomik Otomatik Güncelleme & Yanlış-Alarm Kalkanı:** İmza veritabanı günde 1 kez bozulmaz (`.tmp` → `rename`) biçimde güncellenir; resmi imzalı Arch/CachyOS paketlerinde (Steam, Proton, derleyiciler) sezgisel yanlış alarmlar otomatik bastırılırken kesin SHA-256 virüs eşleşmeleri asla atlanmaz.
 
 ---
 
@@ -262,7 +265,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 ## Geliştirme ve Testler
 
 ```bash
-# Tüm güvenlik testlerini çalıştır (21 entegrasyon testi)
+# Tüm güvenlik testlerini çalıştır (24 entegrasyon testi)
 cargo test --workspace
 
 # Masaüstü uygulamasını geliştirme modunda çalıştır
