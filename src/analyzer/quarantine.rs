@@ -190,6 +190,24 @@ pub fn delete_quarantine(id: &str) -> Result<(), QuarantineError> {
     Ok(())
 }
 
+/// Permanently deletes a user-confirmed threat file directly after canonicalizing symlinks
+/// and verifying it is NOT inside a protected OS system directory.
+pub fn delete_threat_file(path: &Path) -> Result<String, QuarantineError> {
+    if !path.is_file() {
+        return Err(QuarantineError::NotFound(path.display().to_string()));
+    }
+
+    let abs = fs::canonicalize(path)?;
+    let abs_str = abs.to_string_lossy().to_string();
+
+    if is_protected_system_path(&abs_str) {
+        return Err(QuarantineError::ProtectedPath(abs_str));
+    }
+
+    fs::remove_file(&abs)?;
+    Ok(abs_str)
+}
+
 pub fn load_history() -> Vec<ScanHistoryEntry> {
     fs::read_to_string(history_path())
         .ok()

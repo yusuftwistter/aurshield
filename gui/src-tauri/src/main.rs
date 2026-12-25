@@ -403,6 +403,12 @@ fn delete_quarantine_cmd(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn delete_threat_file_cmd(file_path: String) -> Result<String, String> {
+    aurshield::analyzer::quarantine::delete_threat_file(Path::new(&file_path))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_scan_history_cmd() -> Vec<aurshield::analyzer::quarantine::ScanHistoryEntry> {
     aurshield::analyzer::quarantine::load_history()
 }
@@ -566,6 +572,7 @@ fn main() {
             quarantine_file_cmd,
             restore_quarantine_cmd,
             delete_quarantine_cmd,
+            delete_threat_file_cmd,
             get_scan_history_cmd,
             install_hook_pkexec_cmd,
             uninstall_hook_pkexec_cmd,

@@ -150,7 +150,11 @@ const I18N = {
     cleanSummary: 'Hiçbir zararlı yazılım, bilgi hırsızı veya şüpheli komut bulunmadı.',
     quarantineBtn: 'Karantinaya Al',
     restoreBtn: 'Geri Yükle',
-    deleteBtn: 'Kalıcı Sil'
+    deleteBtn: 'Kalıcı Sil',
+    deleteConfirmTitle: 'Dosyayı Kalıcı Olarak Sil?',
+    deleteConfirmBody: 'Bu dosya geri dönüşümsüz olarak silinecektir. Emin değilseniz bunun yerine "Karantinaya Al" seçeneğini kullanabilirsiniz.',
+    cancelDeleteBtn: 'Vazgeç',
+    confirmDeleteBtn: 'Kalıcı Olarak Sil'
   },
   en: {
     tagline: 'Antivirus & Security',
@@ -288,7 +292,11 @@ const I18N = {
     cleanSummary: 'No malware, infostealers, or suspicious commands were found.',
     quarantineBtn: 'Quarantine',
     restoreBtn: 'Restore',
-    deleteBtn: 'Delete Permanently'
+    deleteBtn: 'Delete Permanently',
+    deleteConfirmTitle: 'Delete File Permanently?',
+    deleteConfirmBody: 'This file will be permanently removed and cannot be recovered. If unsure, use "Quarantine" instead.',
+    cancelDeleteBtn: 'Cancel',
+    confirmDeleteBtn: 'Delete Permanently'
   }
 };
 
@@ -389,9 +397,9 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
       <article class="reason-item">
         <div class="reason-head">
           <h5 class="reason-title">${escapeHtml(title)}</h5>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="badge ${sb.cls}">${sb.txt}</span>
-            ${canQuarantine ? `<button type="button" class="btn btn-danger btn-sm quarantine-hit-btn" data-q-idx="${idx}">${t('quarantineBtn')}</button>` : ''}
+            ${canQuarantine ? `<button type="button" class="btn btn-sm quarantine-hit-btn" data-q-idx="${idx}">${t('quarantineBtn')}</button><button type="button" class="btn btn-danger btn-sm delete-hit-btn" data-d-idx="${idx}">${t('deleteBtn')}</button>` : ''}
           </div>
         </div>
         <p class="reason-explain">${escapeHtml(explain)}</p>
@@ -406,7 +414,8 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
   if (allowQuarantine) {
     container.querySelectorAll('.quarantine-hit-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const f = findings[Number(btn.dataset.qIdx)];
+        const idx = btn.dataset.qIdx;
+        const f = findings[Number(idx)];
         if (!f?.file || !invoke) return;
         try {
           const entry = await invoke('quarantine_file_cmd', {
@@ -415,6 +424,8 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
           });
           btn.disabled = true;
           btn.textContent = lang === 'tr' ? 'Karantinada ✓' : 'Quarantined ✓';
+          const delBtn = container.querySelector(`.delete-hit-btn[data-d-idx="${idx}"]`);
+          if (delBtn) delBtn.disabled = true;
           showToast(`✓ ${entry.original_path} → Karantina (${entry.id})`);
           refreshVaultAndHistory();
         } catch (err) {
@@ -422,8 +433,39 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
         }
       });
     });
+
+    container.querySelectorAll('.delete-hit-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = btn.dataset.dIdx;
+        const f = findings[Number(idx)];
+        if (!f?.file || !invoke) return;
+        const dlg = document.getElementById('delete-confirm-dialog');
+        document.getElementById('delete-confirm-path').textContent = f.file;
+        dlg._pendingDelete = { filePath: f.file, idx, container, btn };
+        dlg.showModal();
+      });
+    });
   }
 }
+
+const deleteConfirmDialog = document.getElementById('delete-confirm-dialog');
+deleteConfirmDialog?.addEventListener('close', async () => {
+  const val = deleteConfirmDialog.returnValue;
+  deleteConfirmDialog.returnValue = '';
+  const pending = deleteConfirmDialog._pendingDelete;
+  deleteConfirmDialog._pendingDelete = null;
+  if (val !== 'confirm' || !pending || !invoke) return;
+  try {
+    const removed = await invoke('delete_threat_file_cmd', { filePath: pending.filePath });
+    pending.btn.disabled = true;
+    pending.btn.textContent = lang === 'tr' ? 'Silindi ✓' : 'Deleted ✓';
+    const qBtn = pending.container.querySelector(`.quarantine-hit-btn[data-q-idx="${pending.idx}"]`);
+    if (qBtn) qBtn.disabled = true;
+    showToast(`✓ ${lang === 'tr' ? 'Kalıcı olarak silindi' : 'Permanently deleted'}: ${removed}`);
+  } catch (err) {
+    showToast(`${err}`);
+  }
+});
 
 // --- ANTIVIRUS SCANNER CONTROLLER ---
 const modeCards = Array.from(document.querySelectorAll('.mode-card'));

@@ -699,6 +699,21 @@ prepare() {
     </div>
   </dialog>
 
+  <!-- Native Modal: Manual Permanent Threat Delete Confirmation -->
+  <dialog id="delete-confirm-dialog" closedby="any" aria-labelledby="delete-confirm-title">
+    <div class="dialog-inner">
+      <h1 id="delete-confirm-title" style="margin:0;font-size:17px;color:var(--error);" data-i18n="deleteConfirmTitle">Dosyayı Kalıcı Olarak Sil?</h1>
+      <p style="margin:0;font-size:13.5px;color:var(--fg-soft);" data-i18n="deleteConfirmBody">
+        Bu dosya geri dönüşümsüz olarak silinecektir. Emin değilseniz bunun yerine "Karantinaya Al" seçeneğini kullanabilirsiniz.
+      </p>
+      <pre id="delete-confirm-path" class="code-box" style="margin:0;"></pre>
+      <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px;">
+        <button value="cancel" autofocus class="btn" data-i18n="cancelDeleteBtn">Vazgeç</button>
+        <button value="confirm" class="btn btn-danger" data-i18n="confirmDeleteBtn">Kalıcı Olarak Sil</button>
+      </form>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
