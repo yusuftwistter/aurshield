@@ -1,100 +1,268 @@
+<div align="center">
+
+<img src="gui/src-tauri/icons/icon.png" alt="AurShield Logo" width="88" height="88" />
+
 # AurShield
 
-**[Türkçe](README.md) · [English](README.en.md)**
+**Arch Linux ve CachyOS için Antivirüs, AUR Tedarik Zinciri Tarayıcısı & Kurulum Kalkanı**
 
-**Arch Linux** ve **CachyOS** kullanıcıları için Rust + Tauri v2 ile geliştirilmiş AUR tedarik zinciri (supply-chain) ve paket güvenlik tarayıcısı.
+[![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
+[![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
+[![Arch & CachyOS](https://img.shields.io/badge/Arch%20Linux%20%7C%20CachyOS-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
-AUR'dan uygulama kurarken veya güncellerken `PKGBUILD`, `.install` betikleri, YARA imzaları, paket itibarı, güncelleme farkları (diff), derlenmiş `.pkg.tar.zst` arşivleri ve SHA-256 hash tehdit istihbaratını otomatik analiz ederek normal kullanıcıların anlayabileceği **0–100 Risk Skoru** ile Türkçe ve İngilizce rapor üretir.
+**[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
+
+</div>
 
 ---
 
-## Özellikler
+## AurShield Nedir?
 
-- **Statik `PKGBUILD` & `.install` Analizi:** `curl | bash`, `base64/hex` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), Trojan Source (gizli/yön değiştiren Unicode), SSH/tarayıcı/cüzdan erişimi, `LD_PRELOAD`/sudoers müdahalesi, `.install` veya `package()` içinde ağ erişimi ve VCS dışı `SKIP` checksum tespiti.
-- **YARA İmza Motoru:** Yerleşik Arch/Linux tehdit kuralları (`rules/arch_linux_threats.yar`) + `~/.config/aurshield/rules/*.yar` üzerinden kullanıcı/topluluk özel kural desteği.
-- **Tehdit İstihbaratı (`aurshield hash`):** Yerel dosyaların ve `.pkg.tar.zst` paketlerinin SHA-256 özetini **MalwareBazaar (abuse.ch)** ve isteğe bağlı **VirusTotal** (`VIRUSTOTAL_API_KEY`) veritabanlarında sorgular.
-- **AUR İtibar & Typosquatting Kontrolü:** Sahipsiz (orphan), çok yeni/düşük oylu `-bin` paketler ve popüler Arch/CachyOS paket adlarına benzeyen sahte taklit paketler.
-- **Güncelleme Diff Analizi:** Önceki sürüm (`HEAD~1`) ile yeni sürüm (`HEAD`) arasında kaynak alan adı değişimi, yeni eklenen `.install` kancası veya sonradan enjekte edilen zararlı komutların tespiti.
-- **Arşiv & ELF İkili Denetimi (`.pkg.tar.zst`):** SUID/SGID yetki bitleri, `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*` ve ELF ikililerinde zararlı dizge/YARA taraması.
-- **`paru`/`yay` Güvenli Sarmalayıcı + `pacman` ALPM Hook + Tauri v2 Masaüstü Arayüzü:** Harici CDN veya `node_modules` gerektirmez; doğrudan `cargo build` ile derlenir ve Türkçe/İngilizce arayüz sunar.
+Arch Linux ve CachyOS kullanıcıları için en büyük güvenlik riski geleneksel Windows virüsleri değil; **AUR (Arch User Repository) ve 3. parti topluluk kaynakları üzerinden gelen tedarik zinciri (supply-chain) saldırılarıdır**: zararlı `PKGBUILD`/`.install` betikleri, gizlenmiş (`base64`/`curl | sh`) komutlar, ele geçirilmiş eski paket güncellemeleri, taklit isimler (*typosquatting*), doğrulanmamış `-bin` ikilileri, izole olmayan `.AppImage` dosyaları ve sistem başlangıcına yerleşen kalıcı arka kapılar.
+
+**AurShield**, normal kullanıcıların her `PKGBUILD` satırını tek tek denetlemek zorunda kalmadan güvenle uygulama kurmasını ve sistemini taramasını sağlayan, **Rust + Tauri v2** tabanlı hızlı, tamamen çevrimdışı ön yüzlü bir **Antivirüs & AUR Güvenlik Kalkanıdır**.
+
+---
+
+## Ekran Görüntüleri
+
+### Genel Bakış & Korunan Topluluk Mağazaları
+![AurShield Genel Bakış](docs/screenshots/overview.png)
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Virüs Taraması (4 Mod + Tek Tıkla Karantina)</strong><br />
+      <img src="docs/screenshots/antivirus.png" alt="Virüs Taraması" />
+    </td>
+    <td width="50%">
+      <strong>AUR Kontrolü — Güvenli Uygulama (100 Güven)</strong><br />
+      <img src="docs/screenshots/aur-safe.png" alt="Güvenli AUR Uygulaması" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>AUR Kontrolü — Tehlikeli Uygulama Engellendi</strong><br />
+      <img src="docs/screenshots/aur-danger.png" alt="Tehlikeli AUR Uygulaması" />
+    </td>
+    <td width="50%">
+      <strong>Güncelleme Kalkanı — Alan Adı Değişimi &amp; Diff</strong><br />
+      <img src="docs/screenshots/updates.png" alt="Güncelleme Kalkanı" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Karantina Kasası, Geçmiş &amp; Hash Sorgusu</strong><br />
+      <img src="docs/screenshots/quarantine.png" alt="Karantina Kasası ve Geçmiş" />
+    </td>
+    <td width="50%">
+      <strong>Koruma, Otomatik Tarama &amp; Güvenilenler (Whitelist)</strong><br />
+      <img src="docs/screenshots/settings.png" alt="Koruma ve Otomatik Tarama Ayarları" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Desteklenen Topluluk Mağazaları ve Kaynaklar
+
+AurShield, **Pacman ALPM `PreTransaction` kancası** ve genişletilmiş önbellek tarayıcısı sayesinde Arch Linux ve CachyOS topluluğunun kullandığı başlıca mağazaları otomatik olarak kapsar:
+
+| Mağaza / Kaynak | Kapsam | Koruma Yöntemi |
+| :--- | :---: | :--- |
+| **`paru` & `yay`** | ✅ Tam | Güvenli CLI sarmalayıcı (`aurshield install/upgrade`) + önbellek + Pacman hook |
+| **CachyOS Package Installer** | ✅ Tam | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` arşiv/ELF denetimi |
+| **Pamac** | ✅ Tam | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** | ✅ Tam | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Bauh** | ✅ Tam | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
+| **Pikaur, Trizen, Aura** | ✅ Tam | Yardımcı algılama + derleme/önbellek klasörleri + Pacman hook |
+| **Chaotic-AUR & 3. Parti Depolar** | ✅ Tam | `/etc/pacman.conf` denetimi (`SigLevel = Never` uyarısı) + `.pkg.tar.zst` arşiv taraması |
+| **AppImage (`.AppImage`)** | ✅ Tam | İzole olmayan AppImage dosyaları için ELF + YARA taraması (`~/Applications`, `~/Downloads`, vb.) |
+
+> **Not:** Flatpak uygulamaları kendi sandbox ortamında izole çalıştığı için bilinçli olarak kapsam dışında bırakılmıştır.
+
+---
+
+## Güvenlik Katmanları ve Tespit Motoru
+
+```mermaid
+flowchart LR
+    User["Arch / CachyOS Kullanıcısı"]
+    GUI["Tauri v2 Masaüstü Uygulaması\n(TR/EN + System Tray)"]
+    CLI["aurshield CLI\n(paru/yay Sarmalayıcı)"]
+    Hook["Pacman ALPM Hook\n(PreTransaction)"]
+    Timer["systemd --user Timer\n(Otomatik Tarama)"]
+
+    User --> GUI
+    User --> CLI
+    Hook --> Engine
+    Timer --> Engine
+    GUI --> Engine
+    CLI --> Engine
+
+    subgraph Engine["Ortak Rust Güvenlik Çekirdeği"]
+      S1["Statik PKGBUILD & .install\n(AS001–AS206)"]
+      S2["AUR İtibar & Typosquatting\n(AS301–AS306)"]
+      S3["Git Güncelleme Diff\n(AS401–AS402)"]
+      S4[".pkg.tar.zst & ELF Arşiv\n(AS501–AS507)"]
+      S5["Antivirüs & 3. Parti Depo\n(AV001–AV006)"]
+      S6["YARA İmza + MalwareBazaar/VT\n(YARA001+, AS601–AS603)"]
+    end
+
+    Engine --> Vault["Karantina Kasası & Geçmiş\n(~/.local/share/aurshield)"]
+    Engine --> Notify["Masaüstü Bildirimleri\n(notify-send)"]
+```
+
+### Temel Tespit Kuralları
+
+| Kural Grubu | Örnek Tehditler |
+| :--- | :--- |
+| **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), SSH/tarayıcı/kripto cüzdan hırsızlığı, `/etc/ld.so.preload` & `/etc/sudoers` müdahalesi, ham IP indirmeleri, `.install`/`package()` içinde ağ erişimi, `.bashrc`/`cron` kalıcılığı, `chmod +s` SUID yükseltme, Trojan Source (gizli/yön değiştiren Unicode) |
+| **`AS201` – `AS206`** | Şifresiz `http://` kaynakları, tanınmayan `-bin` barındırıcıları, eksik/zayıf hash (`MD5`/`SHA1`), VCS (`git+`) dışı uzak dosyalarda `SKIP` checksum |
+| **`AS301` – `AS306`** | Sahipsiz (orphan) paketler, çok yeni ve düşük oylu `-bin` paketler, popüler Arch/CachyOS paketlerine 1–2 harf benzeyen taklit adlar (*typosquatting*) |
+| **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
+| **`AS501` – `AS507`** | Derlenmiş `.pkg.tar.zst` arşivinde `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bitleri, ELF ikililerinde madenci (`xmrig`/`stratum+tcp://`) ve tarayıcı şifre hırsızı izleri |
+| **`AV001` – `AV006`** | Sistemde aktif `/etc/ld.so.preload` rootkit kontrolü, zararlı `.desktop` `Exec=` kısayolları, ELF/AppImage madenci ve infostealer taraması, `/etc/pacman.conf` üzerinde `SigLevel = Never` olan 3. parti depolar |
+| **`YARA001` – `YARA004` + Özel** | Komut geçmişi silici (`history -c`), gizli user `systemd` arka kapısı, `insmod` çekirdek modülü rootkit yükleyici, pano kripto-clipper + `~/.config/aurshield/rules/*.yar` özel kullanıcı kuralları |
+| **`AS601` – `AS603`** | SHA-256 parmak izi ile **abuse.ch MalwareBazaar** ve isteğe bağlı **VirusTotal** tehdit istihbaratı eşleşmeleri |
 
 ---
 
 ## Kurulum (Arch Linux / CachyOS)
 
-### 1. AUR `PKGBUILD` ile Kurulum (`aurshield-git` & `aurshield-gui-git`)
+### Yöntem 1: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
 ```bash
-cd packaging/aur
+git clone https://github.com/yusuftwistter/aurshield.git
+cd aurshield/packaging/aur
 makepkg -si
 ```
+* **`aurshield-git`:** Sadece CLI, Pacman hook ve YARA kuralları (sunucu/minimal kurulumlar için `webkit2gtk` gerektirmez).
+* **`aurshield-gui-git`:** Tauri v2 masaüstü arayüzü, Sistem Tepsisi, `.desktop` başlatıcı ve uygulama ikonu.
 
-### 2. Kaynak Koddan Kurulum
+### Yöntem 2: Kaynak Koddan Derleme
+Ön yüz tamamen çevrimdışı saf HTML/CSS/JS ile yazıldığı için **Node.js / npm kurulumu gerekmez**.
 
-**CLI (`aurshield`):**
 ```bash
-cargo build --release -p aurshield
+# Arch / CachyOS sistem bağımlılıkları
+sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
+
+git clone https://github.com/yusuftwistter/aurshield.git
+cd aurshield
+cargo build --release --workspace
+
+# İkilileri ve masaüstü kısayolunu kur
 sudo install -Dm755 target/release/aurshield /usr/local/bin/aurshield
-```
-
-**Masaüstü Arayüzü (`aurshield-gui` — Tauri v2):**
-```bash
-sudo pacman -S webkit2gtk-4.1 gtk3 librsvg
-cargo build --release -p aurshield-gui
 sudo install -Dm755 target/release/aurshield-gui /usr/local/bin/aurshield-gui
 sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/aurshield.desktop
 sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x128/apps/aurshield.png
 ```
 
-### 3. Pacman PreTransaction Hook Kurulumu
+### Kurulum Kalkanı (Pacman Hook) Aktivasyonu
+* **Masaüstü Arayüzünden (Önerilen):** `aurshield-gui` → **Koruma Ayarları** → **Otomatik Kurulum Kalkanı → Tek Tıkla Kur** (`pkexec` parola penceresiyle terminale gerek kalmadan kurulur).
+* **Terminalden:**
 ```bash
 aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 
 ---
 
-## Kullanım
+## Kullanım Rehberi (CLI)
 
+### AUR Tarama, Diff & Güvenli Kurulum
 ```bash
-# 1. Bir AUR paketini kurmadan önce tara
+# Bir veya birden fazla AUR paketini kurmadan önce tara
 aurshield scan paru-bin google-chrome
 
-# 2. Yerel PKGBUILD, klasör veya .pkg.tar.zst dosyasını tara
+# Yerel PKGBUILD, klasör veya derlenmiş .pkg.tar.zst paketini tara
 aurshield scan ./PKGBUILD
-aurshield scan ./paket-1.0-1-x86_64.pkg.tar.zst
+aurshield scan ./uygulama-1.0-1-x86_64.pkg.tar.zst
 
-# 3. Bir AUR paketinin son güncellemesindeki (HEAD~1 -> HEAD) riskli değişiklikleri tara
+# Bir AUR paketinin son güncellemesindeki (HEAD~1 -> HEAD) şüpheli farkları incele
 aurshield diff --aur yay-bin
 
-# 4. Dosyanın SHA-256 özetini MalwareBazaar / VirusTotal üzerinde sorgula
-aurshield hash ./paket-1.0-1-x86_64.pkg.tar.zst
-
-# 5. paru/yay ile güvenli kurulum (önce tarar, riskliyse durdurur)
+# paru / yay ile güvenli kurulum (önce tarar, yüksek riskte durdurur)
 aurshield install visual-studio-code-bin
 
-# 6. Bekleyen tüm AUR güncellemelerini ve diff'lerini tarayıp sistemi yükselt
+# Bekleyen tüm AUR güncellemelerini ve diff'lerini tarayıp sistemi yükselt
 aurshield upgrade
 
-# 7. Antivirüs taraması (Hızlı / Kurulu Uygulamalar / Manuel Klasör / Tam Tarama)
+# İngilizce veya JSON (CI/otomasyon) çıktısı
+aurshield scan --lang en paru-bin
+aurshield scan --json paru-bin
+```
+
+### Antivirüs Taramaları, Otomatik Tarama & Karantina
+```bash
+# Hızlı sistem taraması (ld.so.preload, cron, .bashrc/.zshrc, autostart, /tmp, İndirilenler)
 aurshield av quick
+
+# Kurulu tüm AUR uygulamaları, 3. parti depolar, mağaza önbellekleri ve AppImage'lar
 aurshield av apps
+
+# Seçilen herhangi bir klasörü veya dosyayı manuel tara
 aurshield av path ~/Downloads
+
+# Tam sistem taraması
 aurshield av full
 
-# 8. Otomatik arka plan taramasını aç/kapat (systemd --user timer)
+# Otomatik arka plan taramasını aç/kapat (systemd --user timer)
 aurshield av auto-enable --hours 24
 aurshield av auto-disable
+aurshield av auto-status
 
-# 9. Karantina kasası yönetimi
+# Karantina kasası yönetimi
 aurshield quarantine list
-aurshield quarantine restore <ID>
+aurshield quarantine add ~/Downloads/supheli.sh --reason "Şüpheli betik"
+aurshield quarantine restore Q-1766662800-a91c4e02
+aurshield quarantine delete Q-1766662800-a91c4e02
 
-# 10. İngilizce veya JSON çıktı
-aurshield scan --lang en yay-bin
-aurshield scan --json yay-bin
+# Yerel dosya SHA-256 tehdit istihbaratı sorgusu (MalwareBazaar + isteğe bağlı VirusTotal)
+aurshield hash ~/Downloads/uygulama.pkg.tar.zst
+```
+
+### Örnek Terminal Çıktısı
+```text
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+AURSHIELD GÜVENLİK RAPORU  paru-bin
+  Sürüm: 2.2.1-1 | Bakımcı: ralphptorres | Oy: 327 | Popülerlik: 2.95
+  İlk gönderim: 2020-10-28 | Son güncelleme: 2026-11-17
+  Taranan dosyalar: PKGBUILD
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Risk Skoru: 0/100  ░░░░░░░░░░░░░░░░░░░░   [GÜVENLİ]
+
+  ✓ Şüpheli bir bulgu tespit edilmedi.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+---
+
+## Yapılandırma, Özel YARA Kuralları ve Ortam Değişkenleri
+
+| Yol / Değişken | Amaç |
+| :--- | :--- |
+| `~/.config/aurshield/config.json` | Kalıcı uygulama ayarları (otomatik tarama, hassasiyet, güvenilen paketler, hariç tutulan klasörler, dil) |
+| `~/.config/aurshield/rules/*.yar` | Kullanıcının veya topluluğun ekleyebileceği özel YARA imza dosyaları |
+| `~/.local/share/aurshield/quarantine/` | İzole edilmiş zararlı dosyaların karantina kasası (`chmod 600` ile çalıştırılmaz hâlde) |
+| `~/.local/share/aurshield/history.json` | Son 50 taramanın geçmiş kayıtları |
+| `~/.config/systemd/user/aurshield-autoscan.timer` | Otomatik arka plan taraması için `systemd` zamanlayıcısı |
+| `VIRUSTOTAL_API_KEY` *(opsiyonel)* | `aurshield hash` ve GUI dosya sorgularında VirusTotal v3 API desteğini etkinleştirir |
+| `MALWAREBAZAAR_AUTH_KEY` *(opsiyonel)* | abuse.ch MalwareBazaar API anahtarı |
+
+---
+
+## Geliştirme ve Testler
+
+```bash
+# Tüm güvenlik testlerini çalıştır (15 entegrasyon testi)
+cargo test --workspace
+
+# Masaüstü uygulamasını geliştirme modunda çalıştır
+cargo run -p aurshield-gui
 ```
 
 ---
 
 ## Lisans
 
-[MIT](LICENSE)
+Bu proje [MIT Lisansı](LICENSE) altında lisanslanmıştır.

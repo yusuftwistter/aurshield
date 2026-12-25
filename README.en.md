@@ -1,99 +1,253 @@
+<div align="center">
+
+<img src="gui/src-tauri/icons/icon.png" alt="AurShield Logo" width="88" height="88" />
+
 # AurShield
 
-**[Türkçe](README.md) · [English](README.en.md)**
+**Antivirus, AUR Supply-Chain Scanner & Install Shield for Arch Linux and CachyOS**
 
-A Rust + Tauri v2 **AUR supply-chain and package security scanner** built specifically for **Arch Linux** and **CachyOS** users.
+[![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
+[![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
+[![Arch & CachyOS](https://img.shields.io/badge/Arch%20Linux%20%7C%20CachyOS-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
-Before installing or updating packages from the AUR, AurShield inspects `PKGBUILD` and `.install` scripts, YARA signatures, AUR reputation & typosquatting signals, git update diffs (`HEAD~1..HEAD`), built `.pkg.tar.zst` archives, and SHA-256 threat intelligence — presenting a clear **0–100 Risk Score** and plain-language explanations in both **English and Turkish**.
+**[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
+
+</div>
 
 ---
 
-## Features
+## Why AurShield?
 
-- **Static `PKGBUILD` & `.install` Analysis:** Detects `curl | bash`, `base64/hex` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), Trojan Source invisible/bidirectional Unicode tricks, SSH/browser/crypto wallet credential theft, `/etc/ld.so.preload` & sudoers tampering, network access inside `.install`/`package()`, and non-VCS `SKIP` checksums.
-- **Built-in & Extensible YARA Engine:** Ships with Linux/Arch threat rules (`rules/arch_linux_threats.yar`) and automatically loads custom user rules from `~/.config/aurshield/rules/*.yar`.
-- **Threat Intelligence (`aurshield hash`):** Computes SHA-256 hashes of local binaries or `.pkg.tar.zst` packages and queries **MalwareBazaar (abuse.ch)** and optional **VirusTotal** (`VIRUSTOTAL_API_KEY`).
-- **AUR Reputation & Typosquatting:** Flags orphaned packages, brand-new low-vote `-bin` packages, and lookalike names within 1–2 edits of popular Arch/CachyOS packages.
-- **Update Diff Analyzer:** Compares `HEAD~1` against `HEAD` to catch maintainer takeovers (source domain changes, newly added `.install` hooks, or newly injected payloads).
-- **Archive & ELF Inspection (`.pkg.tar.zst`):** Scans built package archives for SUID/SGID bits, `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, and malicious strings/YARA matches in ELF binaries.
-- **Safe `paru`/`yay` Wrapper + `pacman` ALPM Hook + Tauri v2 Desktop App:** 100% offline frontend with zero external CDNs or `node_modules`, instant TR/EN language toggle, and direct safe terminal installation.
+On Arch Linux and CachyOS, the primary real-world threat is not traditional Windows executables — it is **AUR and third-party supply-chain attacks**: malicious `PKGBUILD` and `.install` scripts, obfuscated `base64`/`curl | sh` payloads, hijacked package updates that swap download domains, lookalike typosquatting packages, unverified `-bin` archives, unsandboxed `.AppImage` files, and Linux persistence backdoors.
+
+**AurShield** is a fast **Rust + Tauri v2** antivirus and AUR security shield with a 100% offline frontend, designed so everyday users don't have to audit raw shell scripts before installing or updating apps.
+
+---
+
+## Screenshots
+
+### Overview & Protected Community App Stores
+![AurShield Overview](docs/screenshots/overview.png)
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Antivirus Scanner (4 Modes + 1-Click Quarantine)</strong><br />
+      <img src="docs/screenshots/antivirus.png" alt="Antivirus Scanner" />
+    </td>
+    <td width="50%">
+      <strong>AUR Safety Check — Clean App (100 Trust Score)</strong><br />
+      <img src="docs/screenshots/aur-safe.png" alt="Safe AUR App" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>AUR Safety Check — Malicious App Blocked</strong><br />
+      <img src="docs/screenshots/aur-danger.png" alt="Dangerous AUR App" />
+    </td>
+    <td width="50%">
+      <strong>Update Shield — Domain Hijack &amp; Git Diff Detection</strong><br />
+      <img src="docs/screenshots/updates.png" alt="Update Shield" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Quarantine Vault, Scan History &amp; Hash Lookup</strong><br />
+      <img src="docs/screenshots/quarantine.png" alt="Quarantine Vault and History" />
+    </td>
+    <td width="50%">
+      <strong>Protection Settings, Auto-Scan &amp; Whitelist</strong><br />
+      <img src="docs/screenshots/settings.png" alt="Protection Settings" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Supported Community App Stores & Sources
+
+Through its **Pacman ALPM `PreTransaction` hook** and expanded store cache scanner, AurShield protects installations across Arch Linux and CachyOS community app stores:
+
+| App Store / Source | Coverage | Protection Mechanism |
+| :--- | :---: | :--- |
+| **`paru` & `yay`** | ✅ Full | Safe CLI wrapper (`aurshield install/upgrade`) + cache scan + Pacman hook |
+| **CachyOS Package Installer** | ✅ Full | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` archive/ELF audit |
+| **Pamac** | ✅ Full | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** | ✅ Full | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Bauh** | ✅ Full | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
+| **Pikaur, Trizen, Aura** | ✅ Full | Helper detection + build/cache directories + Pacman hook |
+| **Chaotic-AUR & 3rd-Party Repos** | ✅ Full | `/etc/pacman.conf` audit (`SigLevel = Never` warning) + `.pkg.tar.zst` inspection |
+| **AppImage (`.AppImage`)** | ✅ Full | Unsandboxed AppImage ELF + YARA scanning (`~/Applications`, `~/Downloads`, etc.) |
+
+> **Note:** Flatpak apps are intentionally excluded because they already run inside an isolated sandbox.
+
+---
+
+## Architecture & Detection Layers
+
+```mermaid
+flowchart LR
+    User["Arch / CachyOS User"]
+    GUI["Tauri v2 Desktop App\n(TR/EN + System Tray)"]
+    CLI["aurshield CLI\n(paru/yay Wrapper)"]
+    Hook["Pacman ALPM Hook\n(PreTransaction)"]
+    Timer["systemd --user Timer\n(Background Auto-Scan)"]
+
+    User --> GUI
+    User --> CLI
+    Hook --> Engine
+    Timer --> Engine
+    GUI --> Engine
+    CLI --> Engine
+
+    subgraph Engine["Shared Rust Security Core"]
+      S1["Static PKGBUILD & .install\n(AS001–AS206)"]
+      S2["AUR Reputation & Typosquatting\n(AS301–AS306)"]
+      S3["Git Update Diff Analyzer\n(AS401–AS402)"]
+      S4[".pkg.tar.zst & ELF Archive\n(AS501–AS507)"]
+      S5["Antivirus & 3rd-Party Repos\n(AV001–AV006)"]
+      S6["YARA Engine + MalwareBazaar/VT\n(YARA001+, AS601–AS603)"]
+    end
+
+    Engine --> Vault["Quarantine Vault & History\n(~/.local/share/aurshield)"]
+    Engine --> Notify["Desktop Notifications\n(notify-send)"]
+```
+
+### Detection Rule Matrix
+
+| Rule Family | What It Catches |
+| :--- | :--- |
+| **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), SSH/browser/crypto-wallet theft, `/etc/ld.so.preload` & `/etc/sudoers` tampering, raw IP URLs, network fetches inside `.install`/`package()`, `.bashrc`/`cron` persistence, SUID escalation (`chmod +s`), Trojan Source invisible/bidirectional Unicode |
+| **`AS201` – `AS206`** | Unencrypted `http://` sources, unfamiliar `-bin` hosts, missing/weak (`MD5`/`SHA1`) checksums, `SKIP` checksums on non-VCS remote downloads |
+| **`AS301` – `AS306`** | Orphaned packages, brand-new low-vote `-bin` packages, typosquatting names within 1–2 edits of popular Arch/CachyOS packages |
+| **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
+| **`AS501` – `AS507`** | Built `.pkg.tar.zst` files targeting `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bits, ELF cryptominers (`xmrig`/`stratum+tcp://`), and browser infostealers |
+| **`AV001` – `AV006`** | Active `/etc/ld.so.preload` rootkit entries, malicious `.desktop` `Exec=` launchers, standalone ELF/AppImage miners & stealers, 3rd-party repos with `SigLevel = Never` in `/etc/pacman.conf` |
+| **`YARA001` – `YARA004` + Custom** | Shell history wipers (`history -c`), hidden user `systemd` backdoors, `insmod` kernel module loaders, clipboard crypto-clippers + custom user rules in `~/.config/aurshield/rules/*.yar` |
+| **`AS601` – `AS603`** | SHA-256 reputation lookups against **abuse.ch MalwareBazaar** and optional **VirusTotal v3** |
 
 ---
 
 ## Installation (Arch Linux / CachyOS)
 
-### 1. Using the Included Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
+### Option 1: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
 ```bash
-cd packaging/aur
+git clone https://github.com/yusuftwistter/aurshield.git
+cd aurshield/packaging/aur
 makepkg -si
 ```
+* **`aurshield-git`:** Headless CLI, Pacman hook, and built-in YARA rules (no `webkit2gtk` required).
+* **`aurshield-gui-git`:** Tauri v2 desktop app, System Tray, `.desktop` launcher, and icon.
 
-### 2. Building from Source
+### Option 2: Build from Source
+No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HTML/CSS/JS.
 
-**CLI (`aurshield`):**
 ```bash
-cargo build --release -p aurshield
+# Arch / CachyOS dependencies
+sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
+
+git clone https://github.com/yusuftwistter/aurshield.git
+cd aurshield
+cargo build --release --workspace
+
+# Install binaries and desktop entry
 sudo install -Dm755 target/release/aurshield /usr/local/bin/aurshield
-```
-
-**Desktop App (`aurshield-gui` — Tauri v2):**
-```bash
-sudo pacman -S webkit2gtk-4.1 gtk3 librsvg
-cargo build --release -p aurshield-gui
 sudo install -Dm755 target/release/aurshield-gui /usr/local/bin/aurshield-gui
 sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/aurshield.desktop
 sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x128/apps/aurshield.png
 ```
 
-### 3. Install Pacman PreTransaction Hook
+### Enable the Pacman Install Shield Hook
+* **From Desktop App (Recommended):** Open `aurshield-gui` → **Protection Settings** → **1-Click Install** (prompts via native Polkit `pkexec` password dialog).
+* **From Terminal:**
 ```bash
 aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 
 ---
 
-## Usage
+## CLI Usage Reference
 
+### AUR Scanning, Update Diffs & Safe Install
 ```bash
-# 1. Scan AUR packages before installing
+# Scan AUR packages before installing
 aurshield scan --lang en paru-bin google-chrome
 
-# 2. Scan a local PKGBUILD, directory, or .pkg.tar.zst archive
+# Scan a local PKGBUILD, directory, or built .pkg.tar.zst archive
 aurshield scan --lang en ./PKGBUILD
-aurshield scan --lang en ./package-1.0-1-x86_64.pkg.tar.zst
+aurshield scan --lang en ./app-1.0-1-x86_64.pkg.tar.zst
 
-# 3. Inspect recent git update diff (HEAD~1 -> HEAD) for supply-chain changes
+# Inspect recent git update diff (HEAD~1 -> HEAD) for supply-chain changes
 aurshield diff --lang en --aur yay-bin
 
-# 4. Query file SHA-256 against MalwareBazaar / VirusTotal
-aurshield hash ./package-1.0-1-x86_64.pkg.tar.zst
-
-# 5. Safe install wrapper around paru/yay
+# Safe paru/yay wrapper (scans first, blocks high/critical risk)
 aurshield install visual-studio-code-bin
 
-# 6. Scan all pending AUR upgrades + diffs before running system upgrade
+# Scan all pending AUR upgrades + diffs before running system upgrade
 aurshield upgrade
 
-# 7. Antivirus scans (Quick / Installed Apps / Manual Path / Full System)
+# Machine-readable JSON output for scripts/CI
+aurshield scan --json paru-bin
+```
+
+### Antivirus Scans, Auto-Scan Timer & Quarantine
+```bash
+# Quick system scan (ld.so.preload, cron, shell rc, autostart, /tmp, Downloads)
 aurshield av quick
+
+# Installed apps audit (AUR packages, 3rd-party repos, store caches, AppImages)
 aurshield av apps
+
+# Manual file or folder scan
 aurshield av path ~/Downloads
+
+# Full system scan
 aurshield av full
 
-# 8. Enable/disable automatic background scanning (systemd --user timer)
+# Toggle background automatic scanning (systemd --user timer)
 aurshield av auto-enable --hours 24
 aurshield av auto-disable
+aurshield av auto-status
 
-# 9. Manage quarantine vault
+# Quarantine vault management
 aurshield quarantine list
-aurshield quarantine restore <ID>
+aurshield quarantine add ~/Downloads/suspicious.sh --reason "Suspicious script"
+aurshield quarantine restore Q-1766662800-a91c4e02
+aurshield quarantine delete Q-1766662800-a91c4e02
 
-# 10. Machine-readable JSON output
-aurshield scan --json yay-bin
+# SHA-256 threat-intelligence lookup (MalwareBazaar + optional VirusTotal)
+aurshield hash ~/Downloads/package.pkg.tar.zst
+```
+
+---
+
+## Configuration, Custom YARA Rules & Environment Variables
+
+| Path / Env Var | Purpose |
+| :--- | :--- |
+| `~/.config/aurshield/config.json` | Persistent settings (auto-scan, threshold, trusted packages, excluded folders, language) |
+| `~/.config/aurshield/rules/*.yar` | Custom user/community YARA signature files loaded automatically |
+| `~/.local/share/aurshield/quarantine/` | Isolated quarantine vault (execute bits stripped to `0600`) |
+| `~/.local/share/aurshield/history.json` | Last 50 scan records |
+| `~/.config/systemd/user/aurshield-autoscan.timer` | `systemd` user timer for scheduled background scanning |
+| `VIRUSTOTAL_API_KEY` *(optional)* | Enables VirusTotal v3 SHA-256 lookups in CLI and GUI |
+| `MALWAREBAZAAR_AUTH_KEY` *(optional)* | Optional abuse.ch MalwareBazaar auth key |
+
+---
+
+## Development & Testing
+
+```bash
+# Run full security test suite (15 integration tests)
+cargo test --workspace
+
+# Launch the Tauri v2 desktop app in dev mode
+cargo run -p aurshield-gui
 ```
 
 ---
 
 ## License
 
-[MIT](LICENSE)
+Licensed under the [MIT License](LICENSE).
