@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-tarballs:
+    name: Build Release Tarballs (x86_64 Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri v2 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config \
+            libayatana-appindicator3-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests & build release binaries
+        run: |
+          cargo test --workspace
+          cargo build --release --workspace
+          strip target/release/aurshield target/release/aurshield-gui
+
+      - name: Package release bundles
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+
+          # 1. Full bundle (Desktop GUI + CLI + installer)
+          STAGE_FULL="dist/aurshield-${VERSION}-x86_64-linux"
+          mkdir -p "$STAGE_FULL/bin" "$STAGE_FULL/hooks" "$STAGE_FULL/rules" "$STAGE_FULL/packaging"
+          cp target/release/aurshield target/release/aurshield-gui "$STAGE_FULL/bin/"
+          cp hooks/00-aurshield.hook "$STAGE_FULL/hooks/"
+          cp rules/arch_linux_threats.yar "$STAGE_FULL/rules/"
+          cp packaging/aurshield.desktop "$STAGE_FULL/packaging/"
+          cp gui/src-tauri/icons/icon.png "$STAGE_FULL/icon.png"
+          cp packaging/install.sh packaging/uninstall.sh "$STAGE_FULL/"
+          chmod +x "$STAGE_FULL/install.sh" "$STAGE_FULL/uninstall.sh"
+          cp LICENSE README.md README.en.md "$STAGE_FULL/"
+          tar -C dist -czf "dist/aurshield-${VERSION}-x86_64-linux.tar.gz" "aurshield-${VERSION}-x86_64-linux"
+
+          # 2. Headless CLI-only bundle (zero GTK/WebKit needed)
+          STAGE_CLI="dist/aurshield-cli-${VERSION}-x86_64-linux"
+          mkdir -p "$STAGE_CLI/bin" "$STAGE_CLI/hooks" "$STAGE_CLI/rules"
+          cp target/release/aurshield "$STAGE_CLI/bin/"
+          cp hooks/00-aurshield.hook "$STAGE_CLI/hooks/"
+          cp rules/arch_linux_threats.yar "$STAGE_CLI/rules/"
+          cp packaging/install.sh packaging/uninstall.sh "$STAGE_CLI/"
+          chmod +x "$STAGE_CLI/install.sh" "$STAGE_CLI/uninstall.sh"
+          cp LICENSE README.md README.en.md "$STAGE_CLI/"
+          tar -C dist -czf "dist/aurshield-cli-${VERSION}-x86_64-linux.tar.gz" "aurshield-cli-${VERSION}-x86_64-linux"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-tarballs
+          path: dist/*.tar.gz
+
+  build-arch-pkg:
+    name: Build Native Arch Linux Packages (.pkg.tar.zst)
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git rust cargo gtk3 webkit2gtk-4.1 librsvg pkgconf
+
+      - uses: actions/checkout@v4
+
+      - name: Build split Arch packages with makepkg
+        run: |
+          useradd -m builder
+          mkdir -p /tmp/pkgbuild-work
+          cp packaging/aur/PKGBUILD /tmp/pkgbuild-work/PKGBUILD
+          sed -i "s|source=.*|source=(\"aurshield::git+file://${GITHUB_WORKSPACE}\")|" /tmp/pkgbuild-work/PKGBUILD
+          chown -R builder:builder /tmp/pkgbuild-work "$GITHUB_WORKSPACE"
+          su - builder -c "cd /tmp/pkgbuild-work && makepkg --noconfirm --skippgpcheck"
+          mkdir -p dist
+          cp /tmp/pkgbuild-work/*.pkg.tar.zst dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-packages
+          path: dist/*.pkg.tar.zst
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-tarballs, build-arch-pkg]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Publish or Update Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              --title "AurShield $GITHUB_REF_NAME — Arch Linux Antivirus & AUR Shield" \
+              --generate-notes
+          fi

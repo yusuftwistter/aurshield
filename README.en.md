@@ -142,7 +142,17 @@ flowchart LR
 
 ## Installation (Arch Linux & Arch-Based Distros)
 
-### Option 1: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
+### Option 1: Download Prebuilt Release (Recommended — No Compilation Needed)
+Download the latest release (`aurshield-0.1.0-x86_64-linux.tar.gz`) from [GitHub Releases](https://github.com/yusuftwistter/aurshield/releases):
+
+```bash
+tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
+cd aurshield-0.1.0-x86_64-linux
+sudo ./install.sh --with-hook
+```
+> **Note:** The desktop GUI only requires standard `gtk3` and `webkit2gtk-4.1` (`sudo pacman -S --needed gtk3 webkit2gtk-4.1`). For headless/server installs, download the zero-dependency `aurshield-cli-0.1.0-x86_64-linux.tar.gz` bundle.
+
+### Option 2: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
 ```bash
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield/packaging/aur
@@ -151,7 +161,7 @@ makepkg -si
 * **`aurshield-git`:** Headless CLI, Pacman hook, and built-in YARA rules (no `webkit2gtk` required).
 * **`aurshield-gui-git`:** Tauri v2 desktop app, System Tray, `.desktop` launcher, and icon.
 
-### Option 2: Build from Source
+### Option 3: Build from Source
 No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HTML/CSS/JS.
 
 ```bash

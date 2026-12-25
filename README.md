@@ -142,7 +142,17 @@ flowchart LR
 
 ## Kurulum (Arch Linux ve Tüm Arch Tabanlı Dağıtımlar)
 
-### Yöntem 1: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
+### Yöntem 1: Hazır Sürümü İndir ve Kur (Önerilen — Derleme Gerekmez)
+[GitHub Releases](https://github.com/yusuftwistter/aurshield/releases) sayfasından son sürümü (`aurshield-0.1.0-x86_64-linux.tar.gz`) indirin:
+
+```bash
+tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
+cd aurshield-0.1.0-x86_64-linux
+sudo ./install.sh --with-hook
+```
+> **Not:** Masaüstü arayüzü için Arch Linux'ta yalnızca standart `gtk3` ve `webkit2gtk-4.1` kütüphaneleri gerekir (`sudo pacman -S --needed gtk3 webkit2gtk-4.1`). Sunucu/terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.0-x86_64-linux.tar.gz` paketini indirebilirsiniz.
+
+### Yöntem 2: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
 ```bash
 git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield/packaging/aur
@@ -151,7 +161,7 @@ makepkg -si
 * **`aurshield-git`:** Sadece CLI, Pacman hook ve YARA kuralları (sunucu/minimal kurulumlar için `webkit2gtk` gerektirmez).
 * **`aurshield-gui-git`:** Tauri v2 masaüstü arayüzü, Sistem Tepsisi, `.desktop` başlatıcı ve uygulama ikonu.
 
-### Yöntem 2: Kaynak Koddan Derleme
+### Yöntem 3: Kaynak Koddan Derleme
 Ön yüz tamamen çevrimdışı saf HTML/CSS/JS ile yazıldığı için **Node.js / npm kurulumu gerekmez**.
 
 ```bash
