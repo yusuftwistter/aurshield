@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "AurShield — Arch Linux & CachyOS Güvenlik Kalkanı",
+        "title": "AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı",
         "width": 1160,
         "height": 780,
         "minWidth": 720,

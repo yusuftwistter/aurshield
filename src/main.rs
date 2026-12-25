@@ -13,7 +13,7 @@ use std::process;
 #[command(
     name = "aurshield",
     version,
-    about = "Arch Linux ve CachyOS için AUR & paket güvenlik tarayıcısı"
+    about = "Arch Linux ve Arch tabanlı dağıtımlar için antivirüs & AUR güvenlik tarayıcısı"
 )]
 struct Cli {
     /// Rapor dili (tr veya en)
@@ -134,7 +134,7 @@ enum Commands {
         file: String,
     },
 
-    /// Arch Linux / CachyOS antivirüs taraması (Hızlı, Kurulu Uygulamalar, Manuel Yol, Tam Tarama, Otomatik Tarama)
+    /// Arch Linux ve Arch tabanlı dağıtımlar için antivirüs taraması (Hızlı, Kurulu Uygulamalar, Süreçler, Manuel Yol, Tam Tarama)
     Av {
         #[command(subcommand)]
         action: AvAction,

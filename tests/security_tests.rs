@@ -376,6 +376,15 @@ Include = /etc/pacman.d/cachyos-v3-mirrorlist
 [core]
 Include = /etc/pacman.d/mirrorlist
 
+[endeavouros]
+Include = /etc/pacman.d/endeavouros-mirrorlist
+
+[garuda]
+Include = /etc/pacman.d/garuda-mirrorlist
+
+[world]
+Include = /etc/pacman.d/mirrorlist-arch
+
 [chaotic-aur]
 SigLevel = Required DatabaseOptional
 Include = /etc/pacman.d/chaotic-mirrorlist

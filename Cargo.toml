@@ -6,7 +6,7 @@ resolver = "2"
 name = "aurshield"
 version = "0.1.0"
 edition = "2021"
-description = "Arch Linux ve CachyOS için AUR & paket güvenlik tarayıcısı"
+description = "Arch Linux ve Arch tabanlı dağıtımlar için antivirüs & AUR güvenlik tarayıcısı"
 license = "MIT"
 readme = "README.md"
 

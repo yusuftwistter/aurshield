@@ -59,9 +59,9 @@ pub fn safe_install(
                 }
             }
             Err(crate::analyzer::ScanError::Aur(crate::aur::client::AurError::NotFound(_))) => {
-                // Not an AUR package (likely official Arch/CachyOS repo package)
+                // Not an AUR package (likely official Arch Linux / distro repo package)
                 println!(
-                    "{} '{}' resmi Arch/CachyOS deposunda olabilir (AUR'da bulunamadı), geçiş izni verildi.",
+                    "{} '{}' resmi Arch/dağıtım deposunda olabilir (AUR'da bulunamadı), geçiş izni verildi.",
                     "[BİLGİ]".blue().bold(),
                     pkg
                 );

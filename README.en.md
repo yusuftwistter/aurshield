@@ -4,11 +4,11 @@
 
 # AurShield
 
-**Antivirus, AUR Supply-Chain Scanner & Install Shield for Arch Linux and CachyOS**
+**Antivirus, AUR Supply-Chain Scanner & Install Shield for Arch Linux and All Arch-Based Distros**
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
-[![Arch & CachyOS](https://img.shields.io/badge/Arch%20Linux%20%7C%20CachyOS-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![Arch Linux & Derivatives](https://img.shields.io/badge/Arch%20Linux%20%26%20Derivatives-Native-1793D1?logo=archlinux)](https://archlinux.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
@@ -19,9 +19,9 @@
 
 ## Why AurShield?
 
-On Arch Linux and CachyOS, the primary real-world threat is not traditional Windows executables — it is **AUR and third-party supply-chain attacks**: malicious `PKGBUILD` and `.install` scripts, obfuscated `base64`/`curl | sh` payloads, hijacked package updates that swap download domains, lookalike typosquatting packages, unverified `-bin` archives, unsandboxed `.AppImage` files, and Linux persistence backdoors.
+On **Arch Linux** and Arch-based distributions (**EndeavourOS, Manjaro, Garuda Linux, CachyOS, Artix, ArcoLinux, SteamOS**, etc.), the primary real-world threat is not traditional Windows executables — it is **AUR and third-party supply-chain attacks**: malicious `PKGBUILD` and `.install` scripts, obfuscated `base64`/`curl | sh` payloads, hijacked package updates that swap download domains, lookalike typosquatting packages, unverified `-bin` archives, unsandboxed `.AppImage` files, and Linux persistence backdoors.
 
-**AurShield** is a fast **Rust + Tauri v2** antivirus and AUR security shield with a 100% offline frontend, designed so everyday users don't have to audit raw shell scripts before installing or updating apps.
+**AurShield** is a fast **Rust + Tauri v2** antivirus and AUR security shield with a 100% offline frontend, designed for the entire Arch Linux ecosystem so everyday users don't have to audit raw shell scripts before installing or updating apps.
 
 ---
 
@@ -65,20 +65,21 @@ On Arch Linux and CachyOS, the primary real-world threat is not traditional Wind
 
 ---
 
-## Supported Community App Stores & Sources
+## Supported Distros, Community App Stores & Sources
 
-Through its **Pacman ALPM `PreTransaction` hook** and expanded store cache scanner, AurShield protects installations across Arch Linux and CachyOS community app stores:
+AurShield runs natively on **vanilla Arch Linux** as well as **EndeavourOS, Manjaro, Garuda, CachyOS, Artix, ArcoLinux, and SteamOS** — any `pacman`-based Arch derivative:
 
 | App Store / Source | Coverage | Protection Mechanism |
 | :--- | :---: | :--- |
+| **`pacman` (All Arch Distros)** | ✅ Full | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` archive/ELF audit |
 | **`paru` & `yay`** | ✅ Full | Safe CLI wrapper (`aurshield install/upgrade`) + cache scan + Pacman hook |
-| **CachyOS Package Installer** | ✅ Full | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` archive/ELF audit |
-| **Pamac** | ✅ Full | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
-| **Octopi** | ✅ Full | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
-| **Bauh** | ✅ Full | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
+| **Pamac** *(Manjaro / Arch)* | ✅ Full | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** *(Garuda / Arch)* | ✅ Full | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Bauh & Pacseek** | ✅ Full | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
 | **Pikaur, Trizen, Aura** | ✅ Full | Helper detection + build/cache directories + Pacman hook |
+| **Distro Helpers** *(EndeavourOS, Garuda, CachyOS PI)* | ✅ Full | Official distro repos recognized automatically + Pacman hook protection |
 | **Chaotic-AUR & 3rd-Party Repos** | ✅ Full | `/etc/pacman.conf` audit (`SigLevel = Never` warning) + `.pkg.tar.zst` inspection |
-| **AppImage (`.AppImage`)** | ✅ Full | Unsandboxed AppImage ELF + YARA scanning (`~/Applications`, `~/Downloads`, etc.) |
+| **AppImage (`.AppImage`)** | ✅ Full | Unsandboxed AppImage ELF + YARA + signature scanning (`~/Applications`, `~/Downloads`, etc.) |
 
 > **Note:** Flatpak apps are intentionally excluded because they already run inside an isolated sandbox.
 
@@ -88,7 +89,7 @@ Through its **Pacman ALPM `PreTransaction` hook** and expanded store cache scann
 
 ```mermaid
 flowchart LR
-    User["Arch / CachyOS User"]
+    User["Arch Linux User"]
     GUI["Tauri v2 Desktop App\n(TR/EN + System Tray)"]
     CLI["aurshield CLI\n(paru/yay Wrapper)"]
     Hook["Pacman ALPM Hook\n(PreTransaction)"]
@@ -105,9 +106,9 @@ flowchart LR
       S1["Static PKGBUILD & .install\n(AS001–AS206)"]
       S2["AUR Reputation & Typosquatting\n(AS301–AS306)"]
       S3["Git Update Diff Analyzer\n(AS401–AS402)"]
-      S4[".pkg.tar.zst & ELF Archive\n(AS501–AS507)"]
-      S5["Antivirus & 3rd-Party Repos\n(AV001–AV006)"]
-      S6["YARA Engine + MalwareBazaar/VT\n(YARA001+, AS601–AS603)"]
+      S4[".pkg.tar.zst & ELF Archive\n(AS501–AS507, ELF001–007)"]
+      S5["Antivirus & Live /proc\n(AV001–006, PROC001–006)"]
+      S6["Built-in Sig DB + YARA\n(154K+ IOCs, YARA001–014)"]
     end
 
     Engine --> Vault["Quarantine Vault & History\n(~/.local/share/aurshield)"]
@@ -120,11 +121,11 @@ flowchart LR
 | :--- | :--- |
 | **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), SSH/browser/crypto-wallet theft, `/etc/ld.so.preload` & `/etc/sudoers` tampering, raw IP URLs, network fetches inside `.install`/`package()`, `.bashrc`/`cron` persistence, SUID escalation (`chmod +s`), Trojan Source invisible/bidirectional Unicode |
 | **`AS201` – `AS206`** | Unencrypted `http://` sources, unfamiliar `-bin` hosts, missing/weak (`MD5`/`SHA1`) checksums, `SKIP` checksums on non-VCS remote downloads |
-| **`AS301` – `AS306`** | Orphaned packages, brand-new low-vote `-bin` packages, typosquatting names within 1–2 edits of popular Arch/CachyOS packages |
+| **`AS301` – `AS306`** | Orphaned packages, brand-new low-vote `-bin` packages, typosquatting names within 1–2 edits of popular Arch Linux/AUR packages |
 | **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
 | **`AS501` – `AS507`** | Built `.pkg.tar.zst` files targeting `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bits, ELF cryptominers (`xmrig`/`stratum+tcp://`), and browser infostealers |
 | **`AV001` – `AV006`** | Active `/etc/ld.so.preload` rootkit entries, malicious `.desktop` `Exec=` launchers, standalone ELF/AppImage miners & stealers, 3rd-party repos with `SigLevel = Never` in `/etc/pacman.conf` |
-| **`SIG001` – `SIG003` (Built-in Sig DB)** | **Zero external packages required** — pure-Rust local offline signature DB (`~/.local/share/aurshield/db/`): MalwareBazaar SHA-256 hashes, Feodo Tracker C2 IPs, URLhaus malicious domains, and built-in EICAR test signature (updates without sudo via `aurshield update-db`) |
+| **`SIG001` – `SIG003` (Built-in Sig DB)** | **Zero external packages required** — pure-Rust local offline signature DB (`~/.local/share/aurshield/db/`): 131K+ SHA-256 hashes, 20K+ C2 IPs, 2.9K+ URLhaus malicious domains, and built-in EICAR test signature (updates without sudo via `aurshield update-db`) |
 | **`YARA001` – `YARA014` + Custom** | History wipers, user `systemd` backdoors, `insmod` rootkits, crypto-clippers, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` backdoors, Discord/Telegram token stealers, ransomware, script reverse shells, fake `sudo` harvesters, C2 beacons + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Deep ELF binary inspection: UPX + high Shannon entropy (packed/encrypted zero-days), `memfd_create`/`fexecve` fileless execution, hardcoded public IPv4 C2 URLs |
 | **`PROC001` – `PROC006`** | Live `/proc` memory & running process auditor: RAM-only `memfd:` processes, self-deleted `/tmp` binaries, active cryptominers/reverse shells, injected `LD_PRELOAD` |
@@ -135,11 +136,11 @@ flowchart LR
 > **100% Standalone & Zero-Drama Safety:**
 > - **Zero extra packages required:** Ships with a built-in **154,000+ IOC** signature DB updater, 14 YARA rules, deep ELF/entropy analyzer, live `/proc` scanner, and native Linux namespace sandbox — no ClamAV or bubblewrap required.
 > - **Never auto-deletes files:** AurShield never deletes or quarantines files without explicit user approval, and critical OS directories (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked against quarantine.
-> - **Atomic Daily Updates & Official Package FP Shield:** Feeds update atomically (`.tmp` → `rename`) at most once per 24h; heuristic false alarms on official signed Arch/CachyOS packages (Steam, Proton, compilers) are automatically suppressed while exact SHA-256 malware matches are never skipped.
+> - **Atomic Daily Updates & Official Package FP Shield:** Feeds update atomically (`.tmp` → `rename`) at most once per 24h; heuristic false alarms on official signed Arch Linux & derivative packages (Steam, Proton, compilers) are automatically suppressed while exact SHA-256 malware matches are never skipped.
 
 ---
 
-## Installation (Arch Linux / CachyOS)
+## Installation (Arch Linux & Arch-Based Distros)
 
 ### Option 1: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
 ```bash
@@ -154,7 +155,7 @@ makepkg -si
 No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HTML/CSS/JS.
 
 ```bash
-# Arch / CachyOS dependencies
+# Arch Linux dependencies
 sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
 
 git clone https://github.com/yusuftwistter/aurshield.git

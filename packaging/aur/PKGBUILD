@@ -3,7 +3,7 @@ pkgbase=aurshield-git
 pkgname=('aurshield-git' 'aurshield-gui-git')
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
-pkgdesc="Arch Linux & CachyOS AUR security scanner, supply-chain analyzer, and pacman hook"
+pkgdesc="Arch Linux & Arch-based distros antivirus, AUR supply-chain scanner, and pacman hook"
 arch=('x86_64' 'aarch64')
 url="https://github.com/yusuftwistter/aurshield"
 license=('MIT')
@@ -36,13 +36,13 @@ check() {
 }
 
 package_aurshield-git() {
-  pkgdesc="Arch Linux & CachyOS AUR security scanner CLI & pacman ALPM hook"
+  pkgdesc="Arch Linux & Arch-based distros antivirus, AUR security scanner CLI & pacman ALPM hook"
   depends=('gcc-libs' 'git')
   optdepends=(
-    'paru: CachyOS/Arch AUR helper integration'
+    'paru: Arch AUR helper integration'
     'yay: Arch AUR helper integration'
-    'clamav: 8M+ malware signature scanning engine'
-    'bubblewrap: isolated offline sandboxed AUR package builds'
+    'clamav: optional extra 8M+ malware signature scanning engine'
+    'bubblewrap: optional extra isolated sandbox backend (built-in Rust sandbox works without it)'
     'libnotify: KDE/GNOME/Wayland desktop threat alerts'
     'polkit: 1-click GUI installation of Pacman PreTransaction hook'
   )
@@ -59,7 +59,7 @@ package_aurshield-git() {
 }
 
 package_aurshield-gui-git() {
-  pkgdesc="AurShield Tauri v2 desktop security interface for Arch Linux & CachyOS"
+  pkgdesc="AurShield Tauri v2 desktop antivirus & AUR security interface for Arch Linux"
   depends=('aurshield-git' 'gtk3' 'webkit2gtk-4.1' 'librsvg')
   provides=('aurshield-gui')
   conflicts=('aurshield-gui')

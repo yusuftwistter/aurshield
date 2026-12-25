@@ -4,11 +4,11 @@
 
 # AurShield
 
-**Arch Linux ve CachyOS için Antivirüs, AUR Tedarik Zinciri Tarayıcısı & Kurulum Kalkanı**
+**Arch Linux ve Tüm Arch Tabanlı Dağıtımlar için Antivirüs, AUR Tedarik Zinciri Tarayıcısı & Kurulum Kalkanı**
 
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
-[![Arch & CachyOS](https://img.shields.io/badge/Arch%20Linux%20%7C%20CachyOS-Native-1793D1?logo=archlinux)](https://archlinux.org/)
+[![Arch Linux & Derivatives](https://img.shields.io/badge/Arch%20Linux%20%26%20Derivatives-Native-1793D1?logo=archlinux)](https://archlinux.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[🇹🇷 Türkçe](README.md) · [🇬🇧 English](README.en.md)**
@@ -19,9 +19,9 @@
 
 ## AurShield Nedir?
 
-Arch Linux ve CachyOS kullanıcıları için en büyük güvenlik riski geleneksel Windows virüsleri değil; **AUR (Arch User Repository) ve 3. parti topluluk kaynakları üzerinden gelen tedarik zinciri (supply-chain) saldırılarıdır**: zararlı `PKGBUILD`/`.install` betikleri, gizlenmiş (`base64`/`curl | sh`) komutlar, ele geçirilmiş eski paket güncellemeleri, taklit isimler (*typosquatting*), doğrulanmamış `-bin` ikilileri, izole olmayan `.AppImage` dosyaları ve sistem başlangıcına yerleşen kalıcı arka kapılar.
+**Arch Linux** ve Arch tabanlı dağıtım kullanıcıları (**EndeavourOS, Manjaro, Garuda Linux, CachyOS, Artix, ArcoLinux, SteamOS** vb.) için en büyük güvenlik riski geleneksel Windows virüsleri değil; **AUR (Arch User Repository) ve 3. parti topluluk kaynakları üzerinden gelen tedarik zinciri (supply-chain) saldırılarıdır**: zararlı `PKGBUILD`/`.install` betikleri, gizlenmiş (`base64`/`curl | sh`) komutlar, ele geçirilmiş eski paket güncellemeleri, taklit isimler (*typosquatting*), doğrulanmamış `-bin` ikilileri, izole olmayan `.AppImage` dosyaları ve sistem başlangıcına yerleşen kalıcı arka kapılar.
 
-**AurShield**, normal kullanıcıların her `PKGBUILD` satırını tek tek denetlemek zorunda kalmadan güvenle uygulama kurmasını ve sistemini taramasını sağlayan, **Rust + Tauri v2** tabanlı hızlı, tamamen çevrimdışı ön yüzlü bir **Antivirüs & AUR Güvenlik Kalkanıdır**.
+**AurShield**, normal kullanıcıların her `PKGBUILD` satırını tek tek denetlemek zorunda kalmadan güvenle uygulama kurmasını ve sistemini taramasını sağlayan, **Rust + Tauri v2** tabanlı hızlı, tamamen çevrimdışı ön yüzlü bir **Arch Linux Antivirüs & AUR Güvenlik Kalkanıdır**.
 
 ---
 
@@ -65,20 +65,21 @@ Arch Linux ve CachyOS kullanıcıları için en büyük güvenlik riski geleneks
 
 ---
 
-## Desteklenen Topluluk Mağazaları ve Kaynaklar
+## Desteklenen Dağıtımlar, Topluluk Mağazaları ve Kaynaklar
 
-AurShield, **Pacman ALPM `PreTransaction` kancası** ve genişletilmiş önbellek tarayıcısı sayesinde Arch Linux ve CachyOS topluluğunun kullandığı başlıca mağazaları otomatik olarak kapsar:
+AurShield; **saf Arch Linux** başta olmak üzere **EndeavourOS, Manjaro, Garuda, CachyOS, Artix, ArcoLinux ve SteamOS** dahil `pacman` kullanan tüm Arch tabanlı dağıtımlarda yerel olarak çalışır:
 
 | Mağaza / Kaynak | Kapsam | Koruma Yöntemi |
 | :--- | :---: | :--- |
+| **`pacman` (Tüm Arch Dağıtımları)** | ✅ Tam | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` arşiv/ELF denetimi |
 | **`paru` & `yay`** | ✅ Tam | Güvenli CLI sarmalayıcı (`aurshield install/upgrade`) + önbellek + Pacman hook |
-| **CachyOS Package Installer** | ✅ Tam | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` arşiv/ELF denetimi |
-| **Pamac** | ✅ Tam | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
-| **Octopi** | ✅ Tam | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
-| **Bauh** | ✅ Tam | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
+| **Pamac** *(Manjaro / Arch)* | ✅ Tam | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** *(Garuda / Arch)* | ✅ Tam | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Bauh & Pacseek** | ✅ Tam | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
 | **Pikaur, Trizen, Aura** | ✅ Tam | Yardımcı algılama + derleme/önbellek klasörleri + Pacman hook |
+| **Dağıtım Araçları** *(EndeavourOS, Garuda, CachyOS PI)* | ✅ Tam | Resmi dağıtım depoları otomatik tanınır + Pacman hook koruması |
 | **Chaotic-AUR & 3. Parti Depolar** | ✅ Tam | `/etc/pacman.conf` denetimi (`SigLevel = Never` uyarısı) + `.pkg.tar.zst` arşiv taraması |
-| **AppImage (`.AppImage`)** | ✅ Tam | İzole olmayan AppImage dosyaları için ELF + YARA taraması (`~/Applications`, `~/Downloads`, vb.) |
+| **AppImage (`.AppImage`)** | ✅ Tam | İzole olmayan AppImage dosyaları için ELF + YARA + imza taraması (`~/Applications`, `~/Downloads`, vb.) |
 
 > **Not:** Flatpak uygulamaları kendi sandbox ortamında izole çalıştığı için bilinçli olarak kapsam dışında bırakılmıştır.
 
@@ -88,7 +89,7 @@ AurShield, **Pacman ALPM `PreTransaction` kancası** ve genişletilmiş önbelle
 
 ```mermaid
 flowchart LR
-    User["Arch / CachyOS Kullanıcısı"]
+    User["Arch Linux Kullanıcısı"]
     GUI["Tauri v2 Masaüstü Uygulaması\n(TR/EN + System Tray)"]
     CLI["aurshield CLI\n(paru/yay Sarmalayıcı)"]
     Hook["Pacman ALPM Hook\n(PreTransaction)"]
@@ -105,9 +106,9 @@ flowchart LR
       S1["Statik PKGBUILD & .install\n(AS001–AS206)"]
       S2["AUR İtibar & Typosquatting\n(AS301–AS306)"]
       S3["Git Güncelleme Diff\n(AS401–AS402)"]
-      S4[".pkg.tar.zst & ELF Arşiv\n(AS501–AS507)"]
-      S5["Antivirüs & 3. Parti Depo\n(AV001–AV006)"]
-      S6["YARA İmza + MalwareBazaar/VT\n(YARA001+, AS601–AS603)"]
+      S4[".pkg.tar.zst & ELF Arşiv\n(AS501–AS507, ELF001–007)"]
+      S5["Antivirüs & Canlı /proc\n(AV001–006, PROC001–006)"]
+      S6["Yerleşik İmza DB + YARA\n(154K+ IOC, YARA001–014)"]
     end
 
     Engine --> Vault["Karantina Kasası & Geçmiş\n(~/.local/share/aurshield)"]
@@ -120,11 +121,11 @@ flowchart LR
 | :--- | :--- |
 | **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), SSH/tarayıcı/kripto cüzdan hırsızlığı, `/etc/ld.so.preload` & `/etc/sudoers` müdahalesi, ham IP indirmeleri, `.install`/`package()` içinde ağ erişimi, `.bashrc`/`cron` kalıcılığı, `chmod +s` SUID yükseltme, Trojan Source (gizli/yön değiştiren Unicode) |
 | **`AS201` – `AS206`** | Şifresiz `http://` kaynakları, tanınmayan `-bin` barındırıcıları, eksik/zayıf hash (`MD5`/`SHA1`), VCS (`git+`) dışı uzak dosyalarda `SKIP` checksum |
-| **`AS301` – `AS306`** | Sahipsiz (orphan) paketler, çok yeni ve düşük oylu `-bin` paketler, popüler Arch/CachyOS paketlerine 1–2 harf benzeyen taklit adlar (*typosquatting*) |
+| **`AS301` – `AS306`** | Sahipsiz (orphan) paketler, çok yeni ve düşük oylu `-bin` paketler, popüler Arch Linux/AUR paketlerine 1–2 harf benzeyen taklit adlar (*typosquatting*) |
 | **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
 | **`AS501` – `AS507`** | Derlenmiş `.pkg.tar.zst` arşivinde `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bitleri, ELF ikililerinde madenci (`xmrig`/`stratum+tcp://`) ve tarayıcı şifre hırsızı izleri |
 | **`AV001` – `AV006`** | Sistemde aktif `/etc/ld.so.preload` rootkit kontrolü, zararlı `.desktop` `Exec=` kısayolları, ELF/AppImage madenci ve infostealer taraması, `/etc/pacman.conf` üzerinde `SigLevel = Never` olan 3. parti depolar |
-| **`SIG001` – `SIG003` (Yerleşik İmza DB)** | **Ek yazılım gerekmeden** çalışan saf Rust çevrimdışı imza veritabanı (`~/.local/share/aurshield/db/`): MalwareBazaar SHA-256 hash'leri, Feodo Tracker C2 IP'leri, URLhaus zararlı alan adları ve EICAR test imzası (`aurshield update-db` ile sudo'suz güncellenir) |
+| **`SIG001` – `SIG003` (Yerleşik İmza DB)** | **Ek yazılım gerekmeden** çalışan saf Rust çevrimdışı imza veritabanı (`~/.local/share/aurshield/db/`): 131K+ SHA-256 hash, 20K+ C2 IP, 2.9K+ URLhaus zararlı alan adı ve EICAR test imzası (`aurshield update-db` ile sudo'suz güncellenir) |
 | **`YARA001` – `YARA014` + Özel** | Komut geçmişi silici, user `systemd` arka kapısı, `insmod` rootkit, pano kripto-clipper, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` arka kapısı, Discord/Telegram token hırsızı, ransomware, script ters kabukları, sahte `sudo` parola avcısı, C2 beacon + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Derin ELF ikili analizi: UPX + yüksek Shannon entropisi (şifreli zero-day ikililer), `memfd_create`/`fexecve` fileless yürütme, gömülü genel IPv4 C2 adresleri |
 | **`PROC001` – `PROC006`** | Canlı `/proc` bellek & çalışan süreç denetimi: RAM'den çalışan `memfd:` süreçler, kendini silen `/tmp` ikilileri, aktif kripto madencileri/ters kabuklar, enjekte `LD_PRELOAD` |
@@ -135,11 +136,11 @@ flowchart LR
 > **%100 Bağımsız & Güvenli Çalışma:**
 > - **Ek paket gerekmez:** ClamAV veya bubblewrap kurmadan yerleşik **154.000+ imzalı** veritabanı, 14 YARA kuralı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı ve dahili Linux namespace sandbox kutudan çıktığı anda çalışır.
 > - **Asla otomatik silmez:** AurShield hiçbir dosyayı siz onaylamadan otomatik silmez veya karantinaya taşımaz; `/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman` gibi sistem dizinleri kilitlidir.
-> - **Atomik Otomatik Güncelleme & Yanlış-Alarm Kalkanı:** İmza veritabanı günde 1 kez bozulmaz (`.tmp` → `rename`) biçimde güncellenir; resmi imzalı Arch/CachyOS paketlerinde (Steam, Proton, derleyiciler) sezgisel yanlış alarmlar otomatik bastırılırken kesin SHA-256 virüs eşleşmeleri asla atlanmaz.
+> - **Atomik Otomatik Güncelleme & Yanlış-Alarm Kalkanı:** İmza veritabanı günde 1 kez bozulmaz (`.tmp` → `rename`) biçimde güncellenir; resmi imzalı Arch Linux ve dağıtım paketlerinde (Steam, Proton, derleyiciler) sezgisel yanlış alarmlar otomatik bastırılırken kesin SHA-256 virüs eşleşmeleri asla atlanmaz.
 
 ---
 
-## Kurulum (Arch Linux / CachyOS)
+## Kurulum (Arch Linux ve Tüm Arch Tabanlı Dağıtımlar)
 
 ### Yöntem 1: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
 ```bash
@@ -154,7 +155,7 @@ makepkg -si
 Ön yüz tamamen çevrimdışı saf HTML/CSS/JS ile yazıldığı için **Node.js / npm kurulumu gerekmez**.
 
 ```bash
-# Arch / CachyOS sistem bağımlılıkları
+# Arch Linux sistem bağımlılıkları
 sudo pacman -S rust git gtk3 webkit2gtk-4.1 librsvg libappindicator-gtk3 libnotify polkit
 
 git clone https://github.com/yusuftwistter/aurshield.git

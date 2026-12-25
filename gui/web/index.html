@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AurShield — Arch Linux &amp; CachyOS Antivirüs</title>
+  <title>AurShield — Arch Linux Antivirüs &amp; Güvenlik Kalkanı</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -78,7 +78,7 @@
             <span id="sidebar-dot" class="pulse-dot"></span>
             <span id="sidebar-status-title" data-i18n="protectedTitle">Koruma Aktif</span>
           </div>
-          <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">CachyOS · paru</div>
+          <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">Arch Linux · pacman</div>
         </div>
         <div class="sidebar-meta">
           <span>AurShield v0.1.0</span>
@@ -95,7 +95,7 @@
         <div class="page-header">
           <div>
             <h2 id="home-heading" class="page-title" data-i18n="homeTitle">Güvenlik Özeti</h2>
-            <p class="page-subtitle" data-i18n="homeSubtitle">Arch Linux ve CachyOS bilgisayarınız için tam kapsamlı antivirüs ve AUR güvenlik kalkanı.</p>
+            <p class="page-subtitle" data-i18n="homeSubtitle">Arch Linux ve tüm Arch tabanlı dağıtımlar için tam kapsamlı antivirüs ve AUR güvenlik kalkanı.</p>
           </div>
         </div>
 
@@ -148,8 +148,8 @@
           </div>
           <div class="kpi-card">
             <span class="kpi-label" data-i18n="kpiEnv">Sistem Ortamı</span>
-            <span id="kpi-distro-val" class="kpi-value" style="font-size:17px;">CachyOS</span>
-            <span id="kpi-helper-note" class="kpi-note">paru hazır</span>
+            <span id="kpi-distro-val" class="kpi-value" style="font-size:17px;">Arch Linux</span>
+            <span id="kpi-helper-note" class="kpi-note">pacman hazır</span>
           </div>
         </div>
 
@@ -159,7 +159,7 @@
           <div>
             <div style="font-size:13px;font-weight:600;" data-i18n="protectedStoresTitle">Korunan Mağazalar &amp; Topluluk Kaynakları</div>
             <div id="protected-stores-note" style="font-size:12px;color:var(--muted);margin-top:2px;">
-              Pamac, Octopi, Bauh, CachyOS Package Installer, paru, yay, Pikaur, Trizen, Chaotic-AUR &amp; AppImage
+              pacman, paru, yay, Pamac, Octopi, Bauh, Pacseek, Pikaur, Trizen, Aura, Chaotic-AUR &amp; AppImage
             </div>
           </div>
           <div id="detected-stores-chips" class="chip-row"></div>
@@ -529,7 +529,7 @@ prepare() {
           <div class="setting-row">
             <div>
               <h3 class="setting-title" data-i18n="setAutoInstall">Otomatik Kurulum Kalkanı (Pacman Hook)</h3>
-              <p class="setting-desc" data-i18n="setAutoInstallDesc">Pamac, Octopi, Bauh, paru, yay ve CachyOS Package Installer kurulumlarını otomatik korur.</p>
+              <p class="setting-desc" data-i18n="setAutoInstallDesc">pacman, paru, yay, Pamac, Octopi, Bauh ve tüm Arch uygulama mağazası kurulumlarını otomatik korur.</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button id="pkexec-install-hook-btn" type="button" class="btn btn-primary btn-sm" data-i18n="pkexecInstallBtn">Tek Tıkla Kur</button>
@@ -564,8 +564,8 @@ prepare() {
 
           <div class="setting-row">
             <div>
-              <h3 class="setting-title" data-i18n="setFpShield">Resmi Paket Yanlış-Alarm Kalkanı (Arch / CachyOS)</h3>
-              <p class="setting-desc" data-i18n="setFpShieldDesc">Resmi imzalı Arch/CachyOS paketlerinde (Steam, Proton, derleyiciler vb.) sezgisel yanlış alarmları bastırır; kesin SHA-256 virüs eşleşmelerini asla atlamaz.</p>
+              <h3 class="setting-title" data-i18n="setFpShield">Resmi Paket Yanlış-Alarm Kalkanı (Arch &amp; Dağıtım Depoları)</h3>
+              <p class="setting-desc" data-i18n="setFpShieldDesc">Resmi imzalı Arch Linux ve dağıtım depolarındaki paketlerde (Steam, Proton, derleyiciler vb.) sezgisel yanlış alarmları bastırır; kesin SHA-256 virüs eşleşmelerini asla atlamaz.</p>
             </div>
             <input id="opt-fp-shield" type="checkbox" class="toggle-pill" checked aria-label="Resmi paket yanlış alarm kalkanı" />
           </div>

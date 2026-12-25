@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Known Arch Linux / CachyOS GUI app stores and AUR helpers.
+/// Known Arch Linux & Arch-based GUI app stores and AUR helpers.
 const KNOWN_STORES: &[(&str, &str)] = &[
     ("paru", "paru"),
     ("yay", "yay"),
@@ -12,21 +12,38 @@ const KNOWN_STORES: &[(&str, &str)] = &[
     ("pamac", "Pamac CLI"),
     ("octopi", "Octopi"),
     ("bauh", "Bauh"),
-    ("cachyos-pi", "CachyOS Package Installer"),
-    ("cachyos-packageinstaller", "CachyOS Package Installer"),
+    ("pacseek", "Pacseek"),
     ("pikaur", "Pikaur"),
     ("trizen", "Trizen"),
     ("aura", "Aura"),
+    ("eos-update", "EndeavourOS"),
+    ("garuda-gamer", "Garuda"),
+    ("cachyos-pi", "CachyOS Package Installer"),
+    ("cachyos-packageinstaller", "CachyOS Package Installer"),
 ];
 
-/// Standard official Arch Linux & CachyOS repositories (not flagged as unknown 3rd-party repos).
+/// Standard official Arch Linux & major Arch-based distro repositories (not flagged as unknown 3rd-party repos).
 const OFFICIAL_REPOS: &[&str] = &[
+    // Official Arch Linux
     "core",
     "extra",
     "multilib",
     "core-testing",
     "extra-testing",
     "multilib-testing",
+    // EndeavourOS
+    "endeavouros",
+    // Manjaro
+    "community",
+    // Garuda Linux
+    "garuda",
+    // Artix Linux
+    "system",
+    "world",
+    "galaxy",
+    "lib32",
+    "omniverse",
+    // CachyOS
     "cachyos",
     "cachyos-core",
     "cachyos-extra",
@@ -39,6 +56,11 @@ const OFFICIAL_REPOS: &[&str] = &[
     "cachyos-znver4",
     "cachyos-core-znver4",
     "cachyos-extra-znver4",
+    // SteamOS (Arch-based)
+    "jupiter-main",
+    "holo-main",
+    "jupiter-rel",
+    "holo-rel",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +70,7 @@ pub struct ThirdPartyRepo {
     pub signature_disabled: bool,
 }
 
-/// Detects installed Arch/CachyOS app stores and AUR helpers on the current system.
+/// Detects installed Arch Linux & Arch-based app stores and AUR helpers on the current system.
 pub fn detect_installed_stores() -> Vec<String> {
     let mut found = Vec::new();
     for &(bin, display) in KNOWN_STORES {
@@ -64,8 +86,8 @@ pub fn detect_installed_stores() -> Vec<String> {
     found
 }
 
-/// Returns all known cache and build directories used by Arch/CachyOS app stores and AUR helpers:
-/// paru, yay, Pamac, Octopi, Bauh, Pikaur, Trizen, Aura, CachyOS Package Installer, and pacman.
+/// Returns all known cache and build directories used by Arch Linux app stores and AUR helpers:
+/// paru, yay, Pamac, Octopi, Bauh, Pikaur, Trizen, Aura, Pacseek, and pacman.
 pub fn all_store_cache_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut users = Vec::new();

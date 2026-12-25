@@ -2,7 +2,7 @@
 name = "aurshield-gui"
 version = "0.1.0"
 edition = "2021"
-description = "AurShield Tauri v2 masaüstü arayüzü (Arch Linux & CachyOS)"
+description = "AurShield Tauri v2 masaüstü güvenlik arayüzü (Arch Linux & Arch tabanlı dağıtımlar)"
 license = "MIT"
 
 [build-dependencies]

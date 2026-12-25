@@ -460,7 +460,7 @@ fn read_distro_name() -> String {
             }
         }
     }
-    "Arch Linux / CachyOS".to_string()
+    "Arch Linux".to_string()
 }
 
 fn build_simple_diff(old_text: &str, new_text: &str) -> Vec<DiffLineDto> {
@@ -513,7 +513,7 @@ fn main() {
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("AurShield — Arch Linux & CachyOS Güvenlik Kalkanı")
+                .tooltip("AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {

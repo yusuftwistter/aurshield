@@ -1,4 +1,4 @@
-/// Well-known source hosts generally expected in Arch/CachyOS PKGBUILDs.
+/// Well-known source hosts generally expected in Arch Linux & Arch-based PKGBUILDs.
 pub const TRUSTED_SOURCE_HOSTS: &[&str] = &[
     "github.com",
     "raw.githubusercontent.com",
@@ -13,6 +13,10 @@ pub const TRUSTED_SOURCE_HOSTS: &[&str] = &[
     "sr.ht",
     "git.sr.ht",
     "archlinux.org",
+    "endeavouros.com",
+    "manjaro.org",
+    "garudalinux.org",
+    "artixlinux.org",
     "cachyos.org",
     "kernel.org",
     "gnu.org",

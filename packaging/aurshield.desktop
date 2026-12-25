@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=AurShield
-GenericName=AUR Güvenlik Tarayıcısı
-Comment=Arch Linux ve CachyOS için AUR & paket güvenlik kalkanı
+GenericName=Arch Linux Antivirüs & AUR Kalkanı
+Comment=Arch Linux ve Arch tabanlı dağıtımlar için antivirüs & AUR güvenlik kalkanı
 Exec=/usr/local/bin/aurshield-gui
 Icon=aurshield
 Terminal=false
 Type=Application
 Categories=System;Security;Utility;
-Keywords=aur;arch;cachyos;pacman;paru;security;antivirus;
+Keywords=aur;arch;archlinux;endeavouros;manjaro;garuda;cachyos;artix;pacman;paru;yay;security;antivirus;

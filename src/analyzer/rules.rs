@@ -45,8 +45,8 @@ fn compiled_rules() -> &'static [LineRule] {
                 .unwrap(),
                 title_tr: "Gizlenmiş (obfuscated) kod çözülüp çalıştırılıyor",
                 title_en: "Obfuscated payload decoded and executed",
-                explanation_tr: "Base64/hex kodlama veya dinamik eval ile komut gizleniyor. Meşru Arch/CachyOS paketlerinde kurulum betikleri şeffaf olmalıdır; bu davranış ciddi zararlı yazılım belirtisidir.",
-                explanation_en: "Code is hidden using base64/hex decoding or dynamic eval execution. Legitimate Arch/CachyOS packages keep build scripts transparent.",
+                explanation_tr: "Base64/hex kodlama veya dinamik eval ile komut gizleniyor. Meşru Arch Linux paketlerinde kurulum betikleri şeffaf olmalıdır; bu davranış ciddi zararlı yazılım belirtisidir.",
+                explanation_en: "Code is hidden using base64/hex decoding or dynamic eval execution. Legitimate Arch Linux packages keep build scripts transparent.",
                 only_in_install_or_package: false,
             },
             LineRule {
