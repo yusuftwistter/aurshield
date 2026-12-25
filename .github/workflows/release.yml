@@ -70,10 +70,15 @@ jobs:
           cp LICENSE README.md README.en.md "$STAGE_CLI/"
           tar -C dist -czf "dist/aurshield-cli-${VERSION}-x86_64-linux.tar.gz" "aurshield-cli-${VERSION}-x86_64-linux"
 
+          # 3. Arch PKGBUILD recipe
+          cp packaging/aur/PKGBUILD dist/PKGBUILD
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-tarballs
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/PKGBUILD
 
   build-arch-pkg:
     name: Build Native Arch Linux Packages (.pkg.tar.zst)
@@ -83,9 +88,11 @@ jobs:
     steps:
       - name: Install Arch build dependencies
         run: |
-          pacman -Syu --noconfirm --needed git rust cargo gtk3 webkit2gtk-4.1 librsvg pkgconf
+          pacman -Syu --noconfirm --needed base-devel git rust gtk3 webkit2gtk-4.1 librsvg pkgconf
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build split Arch packages with makepkg
         run: |
@@ -93,8 +100,9 @@ jobs:
           mkdir -p /tmp/pkgbuild-work
           cp packaging/aur/PKGBUILD /tmp/pkgbuild-work/PKGBUILD
           sed -i "s|source=.*|source=(\"aurshield::git+file://${GITHUB_WORKSPACE}\")|" /tmp/pkgbuild-work/PKGBUILD
-          chown -R builder:builder /tmp/pkgbuild-work "$GITHUB_WORKSPACE"
-          su - builder -c "cd /tmp/pkgbuild-work && makepkg --noconfirm --skippgpcheck"
+          chmod -R a+rX "$GITHUB_WORKSPACE"
+          chown -R builder:builder /tmp/pkgbuild-work
+          su - builder -c "git config --global --add safe.directory '*' && cd /tmp/pkgbuild-work && makepkg --noconfirm --skippgpcheck"
           mkdir -p dist
           cp /tmp/pkgbuild-work/*.pkg.tar.zst dist/
 
@@ -106,6 +114,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-tarballs, build-arch-pkg]
+    if: always() && needs.build-tarballs.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
