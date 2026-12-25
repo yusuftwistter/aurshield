@@ -1,0 +1,86 @@
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub auto_scan_on_install: bool,
+    pub auto_scan_background: bool,
+    pub auto_scan_interval_hours: u32,
+    pub typosquatting_protection: bool,
+    pub yara_enabled: bool,
+    pub threat_intel_enabled: bool,
+    pub block_threshold: String, // "medium" | "high" | "critical"
+    pub language: String,        // "tr" | "en"
+    pub excluded_paths: Vec<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            auto_scan_on_install: true,
+            auto_scan_background: false,
+            auto_scan_interval_hours: 24,
+            typosquatting_protection: true,
+            yara_enabled: true,
+            threat_intel_enabled: true,
+            block_threshold: "high".to_string(),
+            language: "tr".to_string(),
+            excluded_paths: vec![
+                "/proc".to_string(),
+                "/sys".to_string(),
+                "/dev".to_string(),
+                "/run".to_string(),
+            ],
+        }
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("aurshield");
+        }
+    }
+    env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".config/aurshield"))
+        .unwrap_or_else(|_| PathBuf::from(".aurshield"))
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("aurshield");
+        }
+    }
+    env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share/aurshield"))
+        .unwrap_or_else(|_| PathBuf::from(".aurshield-data"))
+}
+
+pub fn config_file_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+impl AppSettings {
+    pub fn load() -> Self {
+        let path = config_file_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                return parsed;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), io::Error> {
+        let dir = config_dir();
+        fs::create_dir_all(&dir)?;
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(config_file_path(), json)
+    }
+}

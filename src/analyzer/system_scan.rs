@@ -1,0 +1,510 @@
+use crate::analyzer::archive::analyze_package_archive;
+use crate::analyzer::quarantine::{append_history, ScanHistoryEntry};
+use crate::analyzer::reputation::analyze_reputation;
+use crate::analyzer::rules::{scan_script_content, truncate_snippet};
+use crate::analyzer::yara_rules::scan_bytes_with_yara;
+use crate::aur::client::AurClient;
+use crate::model::{Category, Finding, Severity, Verdict};
+use crate::settings::AppSettings;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB for text scripts
+const MAX_ELF_FILE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB for ELF binaries
+const MAX_FILES_PER_WALK: usize = 3500;
+const MAX_WALK_DEPTH: usize = 8;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvScanMode {
+    Quick,
+    InstalledApps,
+    ManualPath(String),
+    Full,
+}
+
+impl AvScanMode {
+    pub fn label(&self) -> String {
+        match self {
+            AvScanMode::Quick => "quick".to_string(),
+            AvScanMode::InstalledApps => "installed_apps".to_string(),
+            AvScanMode::ManualPath(_) => "manual_path".to_string(),
+            AvScanMode::Full => "full".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemScanReport {
+    pub mode: String,
+    pub target_summary: String,
+    pub started_at: String,
+    pub duration_ms: u64,
+    pub files_scanned: usize,
+    pub apps_checked: usize,
+    pub threats_found: usize,
+    pub score: u32,
+    pub verdict: Verdict,
+    pub scanned_locations: Vec<String>,
+    pub findings: Vec<Finding>,
+}
+
+struct ScanState {
+    settings: AppSettings,
+    files_scanned: usize,
+    apps_checked: usize,
+    findings: Vec<Finding>,
+    locations: Vec<String>,
+}
+
+impl ScanState {
+    fn new(settings: AppSettings) -> Self {
+        Self {
+            settings,
+            files_scanned: 0,
+            apps_checked: 0,
+            findings: Vec::new(),
+            locations: Vec::new(),
+        }
+    }
+
+    fn is_excluded(&self, path: &Path) -> bool {
+        let s = path.to_string_lossy();
+        for ex in &self.settings.excluded_paths {
+            if !ex.is_empty() && s.starts_with(ex.as_str()) {
+                return true;
+            }
+        }
+        // Always skip AurShield's own quarantine vault to avoid re-flagging isolated malware
+        if s.contains("aurshield/quarantine") {
+            return true;
+        }
+        false
+    }
+}
+
+/// Runs a full antivirus scan in the requested mode and logs the result to scan history.
+pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanReport {
+    let start = Instant::now();
+    let started_at = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let mut state = ScanState::new(settings.clone());
+
+    let target_summary = match &mode {
+        AvScanMode::Quick => {
+            scan_quick_locations(&mut state);
+            "Hızlı Sistem Taraması (Başlangıç, Cron, /tmp, İndirilenler)".to_string()
+        }
+        AvScanMode::InstalledApps => {
+            scan_installed_apps(&mut state);
+            "Kurulu Uygulamalar (AUR + Yerel İkililer & Kısayollar)".to_string()
+        }
+        AvScanMode::ManualPath(raw) => {
+            let p = PathBuf::from(raw.trim());
+            state.locations.push(p.display().to_string());
+            if p.is_file() {
+                scan_single_file(&mut state, &p);
+            } else if p.is_dir() {
+                walk_and_scan(&mut state, &p, 0);
+            }
+            p.display().to_string()
+        }
+        AvScanMode::Full => {
+            scan_quick_locations(&mut state);
+            scan_installed_apps(&mut state);
+            let opt = PathBuf::from("/opt");
+            if opt.is_dir() {
+                state.locations.push("/opt".to_string());
+                walk_and_scan(&mut state, &opt, 0);
+            }
+            "Tam Sistem Taraması (Sistem + Kurulu Uygulamalar + /opt)".to_string()
+        }
+    };
+
+    // Sort findings by severity descending
+    state.findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| b.points.cmp(&a.points))
+    });
+
+    let threats_found = state
+        .findings
+        .iter()
+        .filter(|f| f.severity >= Severity::Medium)
+        .count();
+    let raw_score: u32 = state.findings.iter().map(|f| f.points).sum();
+    let score = raw_score.min(100);
+    let max_sev = state.findings.iter().map(|f| f.severity).max();
+    let verdict = Verdict::from_score_and_max(score, max_sev);
+    let duration_ms = start.elapsed().as_millis() as u64;
+
+    append_history(ScanHistoryEntry {
+        id: format!("H-{}", Utc::now().timestamp_millis()),
+        timestamp: started_at.clone(),
+        mode: mode.label(),
+        target: target_summary.clone(),
+        items_scanned: state.files_scanned + state.apps_checked,
+        threats_found,
+        score,
+        verdict,
+        duration_ms,
+    });
+
+    SystemScanReport {
+        mode: mode.label(),
+        target_summary,
+        started_at,
+        duration_ms,
+        files_scanned: state.files_scanned,
+        apps_checked: state.apps_checked,
+        threats_found,
+        score,
+        verdict,
+        scanned_locations: state.locations,
+        findings: state.findings,
+    }
+}
+
+fn scan_quick_locations(state: &mut ScanState) {
+    // 1. Check /etc/ld.so.preload (high-value Linux rootkit indicator)
+    let ld_preload = Path::new("/etc/ld.so.preload");
+    if ld_preload.is_file() {
+        state.locations.push("/etc/ld.so.preload".to_string());
+        state.files_scanned += 1;
+        if let Ok(content) = fs::read_to_string(ld_preload) {
+            let active_lines: Vec<&str> = content
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect();
+            if !active_lines.is_empty() {
+                state.findings.push(Finding {
+                    rule_id: "AV001".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::PrivilegeEscalation,
+                    title_tr: "/etc/ld.so.preload dosyasında aktif kütüphane enjeksiyonu tespit edildi".to_string(),
+                    title_en: "Active shared library injection found in /etc/ld.so.preload".to_string(),
+                    explanation_tr: "Sistemdeki tüm programlara önceden yüklenen bir kütüphane tanımlanmış. Bilerek eklemediyseniz bu ciddi bir Linux rootkit belirtisidir.".to_string(),
+                    explanation_en: "A shared library is preloaded into every process via /etc/ld.so.preload. Unless intentionally configured, this is a strong rootkit indicator.".to_string(),
+                    file: Some("/etc/ld.so.preload".to_string()),
+                    line: Some(1),
+                    snippet: Some(truncate_snippet(&active_lines.join(", "))),
+                    points: 75,
+                });
+            }
+        }
+    }
+
+    // 2. System cron directories
+    for p in ["/etc/crontab", "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"] {
+        let path = Path::new(p);
+        if path.exists() {
+            state.locations.push(p.to_string());
+            if path.is_file() {
+                scan_single_file(state, path);
+            } else {
+                walk_and_scan(state, path, 0);
+            }
+        }
+    }
+
+    // 3. User startup, persistence & downloads
+    if let Ok(home) = env::var("HOME") {
+        let h = PathBuf::from(home);
+        for rc in [".bashrc", ".zshrc", ".profile", ".bash_profile"] {
+            let p = h.join(rc);
+            if p.is_file() {
+                state.locations.push(p.display().to_string());
+                scan_single_file(state, &p);
+            }
+        }
+        for sub in [
+            ".config/autostart",
+            ".config/systemd/user",
+            "Downloads",
+            "İndirilenler",
+        ] {
+            let dir = h.join(sub);
+            if dir.is_dir() {
+                state.locations.push(dir.display().to_string());
+                walk_and_scan(state, &dir, 0);
+            }
+        }
+    }
+
+    // 4. Temp malware drop zones (/tmp, /var/tmp, /dev/shm) - shallow scan (depth <= 2)
+    for tmp_dir in ["/tmp", "/var/tmp", "/dev/shm"] {
+        let p = Path::new(tmp_dir);
+        if p.is_dir() {
+            state.locations.push(tmp_dir.to_string());
+            walk_and_scan_with_limit(state, p, 0, 2);
+        }
+    }
+}
+
+fn scan_installed_apps(state: &mut ScanState) {
+    // 1. Installed foreign/AUR packages on Arch/CachyOS via `pacman -Qm`
+    if let Ok(output) = Command::new("pacman").arg("-Qm").output() {
+        if output.status.success() {
+            state.locations.push("pacman -Qm (Kurulu AUR Paketleri)".to_string());
+            let foreign_pkgs: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .map(String::from)
+                .collect();
+
+            state.apps_checked += foreign_pkgs.len();
+
+            if let Ok(client) = AurClient::new() {
+                for chunk in foreign_pkgs.chunks(50) {
+                    if let Ok(infos) = client.fetch_multi_info(chunk) {
+                        for info in infos {
+                            let rep_findings = analyze_reputation(&info);
+                            for mut f in rep_findings {
+                                // Only surface high/critical or typosquatting/orphan alerts during bulk installed-app audit
+                                if f.severity >= Severity::Medium {
+                                    f.file = Some(format!("AUR: {}", info.name));
+                                    if !state.settings.typosquatting_protection
+                                        && f.category == Category::Typosquatting
+                                    {
+                                        continue;
+                                    }
+                                    state.findings.push(f);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Local user binaries, desktop shortcuts & AUR build caches
+    let mut dirs_to_scan = vec![PathBuf::from("/usr/local/bin")];
+    if let Ok(home) = env::var("HOME") {
+        let h = PathBuf::from(home);
+        dirs_to_scan.push(h.join(".local/bin"));
+        dirs_to_scan.push(h.join(".local/share/applications"));
+        dirs_to_scan.push(h.join(".cache/paru/clone"));
+        dirs_to_scan.push(h.join(".cache/yay"));
+    }
+
+    for dir in dirs_to_scan {
+        if dir.is_dir() {
+            state.locations.push(dir.display().to_string());
+            walk_and_scan_with_limit(state, &dir, 0, 3);
+        }
+    }
+}
+
+fn walk_and_scan(state: &mut ScanState, dir: &Path, depth: usize) {
+    walk_and_scan_with_limit(state, dir, depth, MAX_WALK_DEPTH);
+}
+
+fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max_depth: usize) {
+    if depth > max_depth || state.files_scanned >= MAX_FILES_PER_WALK || state.is_excluded(dir) {
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        if state.files_scanned >= MAX_FILES_PER_WALK {
+            break;
+        }
+        let path = entry.path();
+        if state.is_excluded(&path) {
+            continue;
+        }
+
+        // Skip symlinks to avoid cycles
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+
+        if meta.is_dir() {
+            // Skip heavy dev/git metadata dirs during antivirus walk
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if matches!(name, ".git" | "node_modules" | "target" | ".cargo" | ".rustup") {
+                    continue;
+                }
+            }
+            walk_and_scan_with_limit(state, &path, depth + 1, max_depth);
+        } else if meta.is_file() {
+            scan_single_file(state, &path);
+        }
+    }
+}
+
+fn scan_single_file(state: &mut ScanState, path: &Path) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    let size = meta.len();
+    if size == 0 || size > MAX_ELF_FILE_BYTES {
+        return;
+    }
+
+    state.files_scanned += 1;
+    let display_path = path.display().to_string();
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+
+    // 1. Arch/CachyOS package archive (.pkg.tar.zst)
+    if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
+        if let Ok((_entries, mut found)) = analyze_package_archive(path) {
+            for f in &mut found {
+                f.file = Some(display_path.clone());
+            }
+            state.findings.extend(found);
+        }
+        return;
+    }
+
+    // Read small header to distinguish ELF binary vs text/script
+    let Ok(mut file) = File::open(path) else {
+        return;
+    };
+    let mut header = [0u8; 4];
+    let n = file.read(&mut header).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+
+    // 2. ELF Executable inspection
+    if n >= 4 && header == *b"\x7fELF" {
+        if let Ok(bytes) = fs::read(path) {
+            scan_elf_standalone(state, &display_path, &bytes);
+            if state.settings.yara_enabled {
+                state.findings.extend(scan_bytes_with_yara(&display_path, &bytes));
+            }
+        }
+        return;
+    }
+
+    // 3. Text / Script / Desktop Entry / Service file inspection
+    let is_script_like = is_scannable_text_name(fname) || (n >= 2 && header[0] == b'#' && header[1] == b'!');
+    if is_script_like && size <= MAX_TEXT_FILE_BYTES {
+        if let Ok(content) = fs::read_to_string(path) {
+            let is_install = fname.ends_with(".install");
+            let mut found = scan_script_content(&display_path, &content, is_install);
+            if fname.ends_with(".desktop") {
+                found.extend(scan_desktop_entry(&display_path, &content));
+            }
+            if state.settings.yara_enabled {
+                found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
+            }
+            state.findings.extend(found);
+        }
+    }
+}
+
+fn scan_desktop_entry(filepath: &str, content: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(exec_cmd) = trimmed.strip_prefix("Exec=") {
+            let lower = exec_cmd.to_ascii_lowercase();
+            if lower.contains("/tmp/")
+                || lower.contains("/dev/shm/")
+                || lower.contains("curl ")
+                || lower.contains("wget ")
+                || lower.contains("base64")
+            {
+                findings.push(Finding {
+                    rule_id: "AV002".to_string(),
+                    severity: Severity::High,
+                    category: Category::Persistence,
+                    title_tr: "Masaüstü kısayolunda (.desktop) şüpheli çalıştırma komutu".to_string(),
+                    title_en: "Suspicious Exec command inside .desktop launcher".to_string(),
+                    explanation_tr: "Bu uygulama kısayolu geçici bir klasörden (/tmp, /dev/shm) veya internet indirme komutuyla program başlatmaya çalışıyor.".to_string(),
+                    explanation_en: "Desktop shortcut executes a payload from /tmp or invokes network/base64 commands.".to_string(),
+                    file: Some(filepath.to_string()),
+                    line: Some(idx + 1),
+                    snippet: Some(truncate_snippet(trimmed)),
+                    points: 40,
+                });
+            }
+        }
+    }
+    findings
+}
+
+fn scan_elf_standalone(state: &mut ScanState, filepath: &str, bytes: &[u8]) {
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+
+    if contains(b"/etc/ld.so.preload") {
+        state.findings.push(Finding {
+            rule_id: "AV003".to_string(),
+            severity: Severity::Critical,
+            category: Category::PrivilegeEscalation,
+            title_tr: "Program dosyasında rootkit (/etc/ld.so.preload) izi bulundu".to_string(),
+            title_en: "Rootkit (/etc/ld.so.preload) reference inside ELF binary".to_string(),
+            explanation_tr: "Çalıştırılabilir dosya sistem kütüphanelerini ele geçirmeye yönelik izler içeriyor.".to_string(),
+            explanation_en: "Executable references /etc/ld.so.preload library hijacking.".to_string(),
+            file: Some(filepath.to_string()),
+            line: None,
+            snippet: None,
+            points: 60,
+        });
+    }
+
+    if contains(b"stratum+tcp://") || contains(b"xmrig") {
+        state.findings.push(Finding {
+            rule_id: "AV004".to_string(),
+            severity: Severity::Critical,
+            category: Category::Obfuscation,
+            title_tr: "Gizli kripto para madencisi (Cryptominer) tespit edildi".to_string(),
+            title_en: "Cryptominer binary indicator detected".to_string(),
+            explanation_tr: "Bu çalıştırılabilir dosya işlemci/ekran kartı kaynaklarınızı gizlice kripto madenciliği için kullanabilir.".to_string(),
+            explanation_en: "Executable contains cryptocurrency mining pool/miner indicators.".to_string(),
+            file: Some(filepath.to_string()),
+            line: None,
+            snippet: None,
+            points: 65,
+        });
+    }
+
+    if contains(b"Login Data") && contains(b"Local State") && contains(b"Google/Chrome") {
+        state.findings.push(Finding {
+            rule_id: "AV005".to_string(),
+            severity: Severity::High,
+            category: Category::CredentialTheft,
+            title_tr: "Tarayıcı şifre hırsızı (Infostealer) belirtisi".to_string(),
+            title_en: "Browser credential stealer (Infostealer) indicator".to_string(),
+            explanation_tr: "Dosya tarayıcılardaki kayıtlı şifre ve çerez veritabanlarını hedef alan yollar içeriyor.".to_string(),
+            explanation_en: "Binary targets Chrome/Chromium saved passwords and master key files.".to_string(),
+            file: Some(filepath.to_string()),
+            line: None,
+            snippet: None,
+            points: 50,
+        });
+    }
+}
+
+fn is_scannable_text_name(fname: &str) -> bool {
+    fname == "PKGBUILD"
+        || fname.starts_with(".bash")
+        || fname.starts_with(".zsh")
+        || fname == ".profile"
+        || fname == "crontab"
+        || fname.ends_with(".install")
+        || fname.ends_with(".sh")
+        || fname.ends_with(".bash")
+        || fname.ends_with(".zsh")
+        || fname.ends_with(".py")
+        || fname.ends_with(".pl")
+        || fname.ends_with(".desktop")
+        || fname.ends_with(".service")
+        || fname.ends_with(".timer")
+}

@@ -1,0 +1,181 @@
+use crate::analyzer::threat_intel::sha256_file;
+use crate::model::Verdict;
+use crate::settings::data_dir;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum QuarantineError {
+    #[error("Dosya bulunamadı: {0}")]
+    NotFound(String),
+    #[error("Karantina kaydı bulunamadı: {0}")]
+    EntryNotFound(String),
+    #[error("Güvenlik nedeniyle sistem dizinleri karantinaya alınamaz: {0}")]
+    ProtectedPath(String),
+    #[error("G/Ç hatası: {0}")]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantineEntry {
+    pub id: String,
+    pub original_path: String,
+    pub vault_path: String,
+    pub sha256: String,
+    pub reason: String,
+    pub quarantined_at: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanHistoryEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub mode: String,
+    pub target: String,
+    pub items_scanned: usize,
+    pub threats_found: usize,
+    pub score: u32,
+    pub verdict: Verdict,
+    pub duration_ms: u64,
+}
+
+fn quarantine_dir() -> PathBuf {
+    data_dir().join("quarantine")
+}
+
+fn manifest_path() -> PathBuf {
+    quarantine_dir().join("manifest.json")
+}
+
+fn history_path() -> PathBuf {
+    data_dir().join("history.json")
+}
+
+pub fn list_quarantine() -> Vec<QuarantineEntry> {
+    let path = manifest_path();
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<QuarantineEntry>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_manifest(entries: &[QuarantineEntry]) -> Result<(), io::Error> {
+    fs::create_dir_all(quarantine_dir())?;
+    let json = serde_json::to_string_pretty(entries)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    fs::write(manifest_path(), json)
+}
+
+/// Safely moves a suspicious file into the AurShield quarantine vault and strips execute bits.
+pub fn quarantine_file(path: &Path, reason: &str) -> Result<QuarantineEntry, QuarantineError> {
+    if !path.is_file() {
+        return Err(QuarantineError::NotFound(path.display().to_string()));
+    }
+
+    let abs = fs::canonicalize(path)?;
+    let abs_str = abs.to_string_lossy().to_string();
+
+    // Never quarantine critical system root files by mistake
+    for protected in ["/bin/", "/sbin/", "/usr/bin/", "/usr/lib/", "/boot/"] {
+        if abs_str.starts_with(protected) {
+            return Err(QuarantineError::ProtectedPath(abs_str));
+        }
+    }
+
+    let sha256 = sha256_file(&abs)?;
+    let size_bytes = fs::metadata(&abs)?.len();
+    let ts = Utc::now();
+    let id = format!("Q-{}-{}", ts.timestamp_millis(), &sha256[..8.min(sha256.len())]);
+
+    let vault_dir = quarantine_dir().join("vault");
+    fs::create_dir_all(&vault_dir)?;
+    let vault_path = vault_dir.join(format!("{id}.quarantined"));
+
+    // Move across filesystems safely (rename -> fallback to copy + remove)
+    if fs::rename(&abs, &vault_path).is_err() {
+        fs::copy(&abs, &vault_path)?;
+        fs::remove_file(&abs)?;
+    }
+
+    // Strip execute permissions so quarantined file cannot be executed accidentally
+    let _ = fs::set_permissions(&vault_path, fs::Permissions::from_mode(0o600));
+
+    let entry = QuarantineEntry {
+        id,
+        original_path: abs_str,
+        vault_path: vault_path.display().to_string(),
+        sha256,
+        reason: reason.to_string(),
+        quarantined_at: ts.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        size_bytes,
+    };
+
+    let mut manifest = list_quarantine();
+    manifest.insert(0, entry.clone());
+    save_manifest(&manifest)?;
+
+    Ok(entry)
+}
+
+pub fn restore_quarantine(id: &str) -> Result<QuarantineEntry, QuarantineError> {
+    let mut manifest = list_quarantine();
+    let Some(pos) = manifest.iter().position(|e| e.id == id) else {
+        return Err(QuarantineError::EntryNotFound(id.to_string()));
+    };
+
+    let entry = manifest.remove(pos);
+    let src = PathBuf::from(&entry.vault_path);
+    let dst = PathBuf::from(&entry.original_path);
+
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    if fs::rename(&src, &dst).is_err() {
+        fs::copy(&src, &dst)?;
+        let _ = fs::remove_file(&src);
+    }
+
+    save_manifest(&manifest)?;
+    Ok(entry)
+}
+
+pub fn delete_quarantine(id: &str) -> Result<(), QuarantineError> {
+    let mut manifest = list_quarantine();
+    let Some(pos) = manifest.iter().position(|e| e.id == id) else {
+        return Err(QuarantineError::EntryNotFound(id.to_string()));
+    };
+
+    let entry = manifest.remove(pos);
+    let src = PathBuf::from(&entry.vault_path);
+    if src.exists() {
+        fs::remove_file(&src)?;
+    }
+
+    save_manifest(&manifest)?;
+    Ok(())
+}
+
+pub fn load_history() -> Vec<ScanHistoryEntry> {
+    fs::read_to_string(history_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<ScanHistoryEntry>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn append_history(entry: ScanHistoryEntry) {
+    let mut list = load_history();
+    list.insert(0, entry);
+    list.truncate(50);
+    if fs::create_dir_all(data_dir()).is_ok() {
+        if let Ok(json) = serde_json::to_string_pretty(&list) {
+            let _ = fs::write(history_path(), json);
+        }
+    }
+}

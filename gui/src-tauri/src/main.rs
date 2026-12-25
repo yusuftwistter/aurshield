@@ -298,6 +298,93 @@ fn launch_safe_install_cmd(package: String, helper: Option<String>) -> Result<St
     ))
 }
 
+#[tauri::command]
+async fn run_antivirus_scan_cmd(
+    mode: String,
+    manual_path: Option<String>,
+) -> Result<aurshield::analyzer::system_scan::SystemScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = aurshield::settings::AppSettings::load();
+        let scan_mode = match mode.as_str() {
+            "quick" => aurshield::analyzer::system_scan::AvScanMode::Quick,
+            "apps" => aurshield::analyzer::system_scan::AvScanMode::InstalledApps,
+            "full" => aurshield::analyzer::system_scan::AvScanMode::Full,
+            "manual" => {
+                let p = manual_path.unwrap_or_default().trim().to_string();
+                if p.is_empty() {
+                    return Err("Lütfen taranacak bir klasör veya dosya yolu girin.".to_string());
+                }
+                if !Path::new(&p).exists() {
+                    return Err(format!("Belirtilen yol bulunamadı: {p}"));
+                }
+                aurshield::analyzer::system_scan::AvScanMode::ManualPath(p)
+            }
+            _ => aurshield::analyzer::system_scan::AvScanMode::Quick,
+        };
+        Ok(aurshield::analyzer::system_scan::run_system_scan(
+            scan_mode, &settings,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Antivirüs tarama hatası: {e}"))?
+}
+
+#[tauri::command]
+fn get_settings_cmd() -> aurshield::settings::AppSettings {
+    aurshield::settings::AppSettings::load()
+}
+
+#[tauri::command]
+fn save_settings_cmd(
+    settings: aurshield::settings::AppSettings,
+) -> Result<aurshield::integration::autostart::AutoScanStatus, String> {
+    settings
+        .save()
+        .map_err(|e| format!("Ayarlar kaydedilemedi: {e}"))?;
+    aurshield::integration::autostart::configure_auto_scan(
+        settings.auto_scan_background,
+        settings.auto_scan_interval_hours,
+    )
+    .map_err(|e| format!("Otomatik tarama zamanlayıcısı güncellenemedi: {e}"))
+}
+
+#[tauri::command]
+fn get_autoscan_status_cmd() -> aurshield::integration::autostart::AutoScanStatus {
+    let s = aurshield::settings::AppSettings::load();
+    aurshield::integration::autostart::get_auto_scan_status(s.auto_scan_interval_hours)
+}
+
+#[tauri::command]
+fn list_quarantine_cmd() -> Vec<aurshield::analyzer::quarantine::QuarantineEntry> {
+    aurshield::analyzer::quarantine::list_quarantine()
+}
+
+#[tauri::command]
+fn quarantine_file_cmd(
+    file_path: String,
+    reason: String,
+) -> Result<aurshield::analyzer::quarantine::QuarantineEntry, String> {
+    aurshield::analyzer::quarantine::quarantine_file(Path::new(&file_path), &reason)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_quarantine_cmd(
+    id: String,
+) -> Result<aurshield::analyzer::quarantine::QuarantineEntry, String> {
+    aurshield::analyzer::quarantine::restore_quarantine(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_quarantine_cmd(id: String) -> Result<(), String> {
+    aurshield::analyzer::quarantine::delete_quarantine(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_scan_history_cmd() -> Vec<aurshield::analyzer::quarantine::ScanHistoryEntry> {
+    aurshield::analyzer::quarantine::load_history()
+}
+
 fn read_distro_name() -> String {
     if let Ok(content) = fs::read_to_string("/etc/os-release") {
         for line in content.lines() {
@@ -349,7 +436,16 @@ fn main() {
             get_system_status_cmd,
             generate_hook_cmd,
             check_file_hash_cmd,
-            launch_safe_install_cmd
+            launch_safe_install_cmd,
+            run_antivirus_scan_cmd,
+            get_settings_cmd,
+            save_settings_cmd,
+            get_autoscan_status_cmd,
+            list_quarantine_cmd,
+            quarantine_file_cmd,
+            restore_quarantine_cmd,
+            delete_quarantine_cmd,
+            get_scan_history_cmd
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");

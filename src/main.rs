@@ -133,6 +133,59 @@ enum Commands {
         /// İncelenecek dosya yolu
         file: String,
     },
+
+    /// Arch Linux / CachyOS antivirüs taraması (Hızlı, Kurulu Uygulamalar, Manuel Yol, Tam Tarama, Otomatik Tarama)
+    Av {
+        #[command(subcommand)]
+        action: AvAction,
+    },
+
+    /// Karantina kasası yönetimi (listele, karantinaya al, geri yükle, kalıcı sil)
+    Quarantine {
+        #[command(subcommand)]
+        action: QuarantineAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AvAction {
+    /// Hızlı sistem taraması (/etc/ld.so.preload, cron, başlangıç betikleri, /tmp, İndirilenler)
+    Quick,
+    /// Kurulu AUR uygulamaları (pacman -Qm), yerel ikililer ve .desktop kısayollarını tara
+    Apps,
+    /// Seçilen bir dosya veya klasörü manuel tara
+    Path {
+        /// Taranacak dosya veya klasör yolu
+        target: String,
+    },
+    /// Tam sistem taraması (Hızlı + Kurulu Uygulamalar + /opt)
+    Full,
+    /// Otomatik arka plan taramasını (systemd --user timer) etkinleştir
+    AutoEnable {
+        /// Kaç saatte bir tarama yapılsın (varsayılan: 24)
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+    },
+    /// Otomatik arka plan taramasını kapat
+    AutoDisable,
+    /// Otomatik tarama zamanlayıcı durumunu göster
+    AutoStatus,
+}
+
+#[derive(Subcommand)]
+enum QuarantineAction {
+    /// Karantinadaki dosyaları listele
+    List,
+    /// Şüpheli bir dosyayı karantinaya al
+    Add {
+        file: String,
+        #[arg(long, default_value = "Kullanıcı tarafından karantinaya alındı")]
+        reason: String,
+    },
+    /// Karantinadaki dosyayı eski konumuna geri yükle
+    Restore { id: String },
+    /// Karantinadaki dosyayı kalıcı olarak sil
+    Delete { id: String },
 }
 
 #[derive(Subcommand)]
@@ -325,6 +378,150 @@ fn main() {
                     eprintln!("{} Dosya okunamadı: {e}", "[HATA]".red().bold());
                     process::exit(2);
                 }
+            }
+        }
+
+        Commands::Av { action } => {
+            use aurshield::analyzer::system_scan::{run_system_scan, AvScanMode};
+            use aurshield::integration::autostart::{configure_auto_scan, get_auto_scan_status};
+            use aurshield::settings::AppSettings;
+
+            let mut settings = AppSettings::load();
+            match action {
+                AvAction::Quick | AvAction::Apps | AvAction::Path { .. } | AvAction::Full => {
+                    let mode = match action {
+                        AvAction::Quick => AvScanMode::Quick,
+                        AvAction::Apps => AvScanMode::InstalledApps,
+                        AvAction::Path { target } => AvScanMode::ManualPath(target),
+                        AvAction::Full => AvScanMode::Full,
+                        _ => unreachable!(),
+                    };
+                    let av_report = run_system_scan(mode, &settings);
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&av_report).unwrap_or_default()
+                        );
+                    } else {
+                        println!(
+                            "{} {} ({} dosya, {} uygulama, {} ms)",
+                            "[ANTİVİRÜS]".bold().cyan(),
+                            av_report.target_summary,
+                            av_report.files_scanned,
+                            av_report.apps_checked,
+                            av_report.duration_ms
+                        );
+                        let scan_report = aurshield::model::ScanReport::from_findings(
+                            av_report.target_summary.clone(),
+                            aurshield::model::ScanTargetKind::LocalDirectory,
+                            None,
+                            av_report.scanned_locations.clone(),
+                            av_report.findings.clone(),
+                        );
+                        print_report(&scan_report, lang);
+                    }
+                    if av_report.threats_found > 0 {
+                        process::exit(1);
+                    }
+                }
+                AvAction::AutoEnable { hours } => {
+                    settings.auto_scan_background = true;
+                    settings.auto_scan_interval_hours = hours;
+                    let _ = settings.save();
+                    match configure_auto_scan(true, hours) {
+                        Ok(st) => println!("{} {}", "[OTOMATİK TARAMA]".green().bold(), st.message),
+                        Err(e) => {
+                            eprintln!("{} {e}", "[HATA]".red().bold());
+                            process::exit(2);
+                        }
+                    }
+                }
+                AvAction::AutoDisable => {
+                    settings.auto_scan_background = false;
+                    let _ = settings.save();
+                    match configure_auto_scan(false, settings.auto_scan_interval_hours) {
+                        Ok(st) => println!("{} {}", "[OTOMATİK TARAMA]".yellow().bold(), st.message),
+                        Err(e) => {
+                            eprintln!("{} {e}", "[HATA]".red().bold());
+                            process::exit(2);
+                        }
+                    }
+                }
+                AvAction::AutoStatus => {
+                    let st = get_auto_scan_status(settings.auto_scan_interval_hours);
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                    } else {
+                        println!(
+                            "{} {} (Sıklık: {} saat | Zamanlayıcı: {})",
+                            "[OTOMATİK TARAMA]".cyan().bold(),
+                            st.message,
+                            st.interval_hours,
+                            st.unit_path
+                        );
+                    }
+                }
+            }
+        }
+
+        Commands::Quarantine { action } => {
+            use aurshield::analyzer::quarantine::{
+                delete_quarantine, list_quarantine, quarantine_file, restore_quarantine,
+            };
+            match action {
+                QuarantineAction::List => {
+                    let entries = list_quarantine();
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&entries).unwrap_or_default()
+                        );
+                    } else if entries.is_empty() {
+                        println!("{}", "✓ Karantina kasası boş.".green());
+                    } else {
+                        for e in entries {
+                            println!(
+                                "{}  {}  ({} | {})",
+                                e.id.cyan().bold(),
+                                e.original_path,
+                                e.reason.yellow(),
+                                e.quarantined_at
+                            );
+                        }
+                    }
+                }
+                QuarantineAction::Add { file, reason } => {
+                    match quarantine_file(Path::new(&file), &reason) {
+                        Ok(entry) => println!(
+                            "{} '{}' karantinaya alındı (ID: {})",
+                            "[KARANTİNA]".green().bold(),
+                            entry.original_path,
+                            entry.id
+                        ),
+                        Err(e) => {
+                            eprintln!("{} {e}", "[HATA]".red().bold());
+                            process::exit(2);
+                        }
+                    }
+                }
+                QuarantineAction::Restore { id } => match restore_quarantine(&id) {
+                    Ok(entry) => println!(
+                        "{} '{}' geri yüklendi.",
+                        "[KARANTİNA]".green().bold(),
+                        entry.original_path
+                    ),
+                    Err(e) => {
+                        eprintln!("{} {e}", "[HATA]".red().bold());
+                        process::exit(2);
+                    }
+                },
+                QuarantineAction::Delete { id } => match delete_quarantine(&id) {
+                    Ok(()) => println!("{} '{}' kalıcı olarak silindi.", "[KARANTİNA]".yellow().bold(), id),
+                    Err(e) => {
+                        eprintln!("{} {e}", "[HATA]".red().bold());
+                        process::exit(2);
+                    }
+                },
             }
         }
     }

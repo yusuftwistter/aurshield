@@ -1,8 +1,10 @@
 pub mod archive;
 pub mod diff;
 pub mod pkgbuild;
+pub mod quarantine;
 pub mod reputation;
 pub mod rules;
+pub mod system_scan;
 pub mod threat_intel;
 pub mod yara_rules;
 

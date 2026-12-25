@@ -74,7 +74,21 @@ aurshield install visual-studio-code-bin
 # 6. Scan all pending AUR upgrades + diffs before running system upgrade
 aurshield upgrade
 
-# 7. Machine-readable JSON output
+# 7. Antivirus scans (Quick / Installed Apps / Manual Path / Full System)
+aurshield av quick
+aurshield av apps
+aurshield av path ~/Downloads
+aurshield av full
+
+# 8. Enable/disable automatic background scanning (systemd --user timer)
+aurshield av auto-enable --hours 24
+aurshield av auto-disable
+
+# 9. Manage quarantine vault
+aurshield quarantine list
+aurshield quarantine restore <ID>
+
+# 10. Machine-readable JSON output
 aurshield scan --json yay-bin
 ```
 

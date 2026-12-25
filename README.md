@@ -74,7 +74,21 @@ aurshield install visual-studio-code-bin
 # 6. Bekleyen tüm AUR güncellemelerini ve diff'lerini tarayıp sistemi yükselt
 aurshield upgrade
 
-# 7. İngilizce veya JSON çıktı
+# 7. Antivirüs taraması (Hızlı / Kurulu Uygulamalar / Manuel Klasör / Tam Tarama)
+aurshield av quick
+aurshield av apps
+aurshield av path ~/Downloads
+aurshield av full
+
+# 8. Otomatik arka plan taramasını aç/kapat (systemd --user timer)
+aurshield av auto-enable --hours 24
+aurshield av auto-disable
+
+# 9. Karantina kasası yönetimi
+aurshield quarantine list
+aurshield quarantine restore <ID>
+
+# 10. İngilizce veya JSON çıktı
 aurshield scan --lang en yay-bin
 aurshield scan --json yay-bin
 ```

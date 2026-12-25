@@ -913,6 +913,91 @@ dialog::backdrop {
 
 .hidden { display: none !important; }
 
+/* Antivirus Scan Mode Cards */
+.scan-modes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+
+.mode-card {
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  color: var(--fg);
+  font-family: inherit;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.mode-card:hover {
+  border-color: var(--primary);
+  background: var(--surface-elevated);
+}
+
+.mode-card.active {
+  border-color: var(--primary);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 12%, var(--surface)), var(--surface));
+}
+
+.mode-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.mode-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.mode-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 4px 0 0;
+  line-height: 1.45;
+}
+
+.progress-track {
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  width: 35%;
+  border-radius: 999px;
+  background: var(--primary);
+  animation: scanSlide 1.2s ease-in-out infinite;
+}
+
+@keyframes scanSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+
+.kpi-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
 /* Responsive collapse to top nav on narrow windows */
 @media (max-width: 860px) {
   .desktop-shell {
@@ -933,8 +1018,8 @@ dialog::backdrop {
     width: auto;
     flex: none;
   }
-  .kpi-grid, .pillars-grid {
-    grid-template-columns: repeat(2, 1fr);
+  .kpi-grid, .kpi-grid-4, .pillars-grid, .scan-modes-grid {
+    grid-template-columns: 1fr;
   }
   .main-canvas {
     padding: 18px 16px;
