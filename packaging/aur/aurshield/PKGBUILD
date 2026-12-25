@@ -20,8 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield-bin' 'aurshield-git' 'aurshield-gui-git')
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Run `updpkgsums` after making the GitHub repository public and before pushing to AUR
-sha256sums=('SKIP')
+sha256sums=('b0dce93e98d3372b19af3f2b5964c2dbc92994884937cab709ad397da077ea8c')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
