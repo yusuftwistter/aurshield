@@ -6,112 +6,157 @@ let lastCustomReport = null;
 
 const I18N = {
   tr: {
-    scanBtn: 'Kurmadan Önce Tara',
+    tagline: 'Güvenlik Kalkanı',
+    navHome: 'Genel Bakış',
+    navScan: 'Uygulama Tara',
+    navUpdates: 'Güncelleme Kalkanı',
+    navFiles: 'Dosya Kontrolü',
+    navSettings: 'Koruma Ayarları',
+    protectedTitle: 'Koruma Aktif',
+    unprotectedTitle: 'Kısmi Koruma',
+    homeTitle: 'Güvenlik Özeti',
+    homeSubtitle: "AUR'dan uygulama yüklerken ve güncellerken zararlı yazılımlara karşı tek tıkla koruma.",
+    heroProtected: 'Bilgisayarınız Kurulum Kalkanı ile Korunuyor',
+    heroProtectedDesc: 'Herhangi bir AUR uygulamasını kurmadan önce aşağıdan adını yazarak güvenli olup olmadığını 2 saniyede öğrenebilirsiniz.',
+    ctaScanApp: 'Uygulama Tara',
+    ctaCheckUpdates: 'Güncellemeleri Denetle',
+    checkNow: 'Güvenli mi?',
+    kpiProtection: 'Otomatik Kurulum Kalkanı',
+    kpiProtectionNote: 'Zararlı kurulumları başlamadan durdurur',
+    kpiRules: 'Aktif Tehdit Kuralı',
+    kpiRulesNote: 'Bilgi hırsızı, arka kapı, sahte uygulama & YARA',
+    kpiEnv: 'Sistem Ortamı',
+    scanTitle: 'Uygulama Güvenlik Kontrolü',
+    scanSubtitle: 'Bir uygulamayı yüklemeden önce güvenli olup olmadığını sade ve anlaşılır biçimde öğrenin.',
+    scanAction: 'Tara',
     scanning: 'Taranıyor...',
-    quickLabel: 'Hızlı canlı AUR testi:',
-    tabScanner: 'Paket Tarayıcı',
-    tabUpdates: 'Güncellemeler & Diff',
-    tabCustom: 'PKGBUILD & Hash Analizi',
-    tabProtection: 'Sistem Koruması & Hook',
-    readyDesc: 'Bir AUR paketi adı yazıp "Kurmadan Önce Tara" butonuna tıklayın.',
-    waitingDesc: 'Tarama bekleniyor...',
-    viewSource: 'PKGBUILD Kaynağını Gör',
-    viewDiff: 'Son Güncelleme Diff',
-    metaVersion: 'Sürüm',
-    metaMaintainer: 'Bakımcı',
-    metaVotes: 'Oy / Popülerlik',
-    metaFiles: 'Taranan Dosyalar',
-    copyCmd: 'Komutu Kopyala',
-    installTerminal: 'Terminalde Güvenle Kur',
-    findingsTitle: 'Güvenlik Bulguları',
-    noScanYet: 'Henüz tarama yapılmadı.',
-    updatesTitle: 'Bekleyen AUR Güncellemeleri & Git Diff',
-    updatesDesc: 'Sistemdeki paru/yay üzerinden bekleyen AUR güncellemelerini ve son commit farklarını tarar.',
-    refreshUpdates: 'Güncellemeleri Tara (paru -Qua)',
-    colPkg: 'Paket',
-    colVer: 'Sürüm',
-    colVerdict: 'Karar',
-    colScore: 'Skor',
-    colAction: 'İşlem',
-    updatesEmpty: 'Bekleyen güncellemeleri listelemek için "Güncellemeleri Tara" butonuna basın.',
-    customTitle: 'Rust + YARA Motoru ile PKGBUILD / .install Testi',
-    customDesc: 'Yapıştırdığınız betik doğrudan gerçek Rust statik analiz + YARA kural motorundan geçer.',
-    runCustomBtn: 'Rust + YARA ile Analiz Et',
-    fileType: 'Dosya tipi',
-    analysisResult: 'Analiz Sonucu',
-    hashTitle: 'MalwareBazaar & VirusTotal SHA-256 Dosya Sorgusu',
-    hashDesc: 'Yerel bir .pkg.tar.zst veya ikili dosyanın SHA-256 özetini hesaplayıp tehdit istihbaratı veritabanlarında sorgular.',
-    hashBtn: 'SHA-256 Sorgula',
-    hookTitle: 'Pacman PreTransaction Hook Yapılandırması',
-    hookThreshold: 'Otomatik Engelleme Eşiği',
+    popularExamples: 'Hızlı dene:',
+    trustWord: 'Güven',
+    safeInstallBtn: 'Güvenle Kur',
+    blockedInstallBtn: 'Kurulum Engellendi',
+    checkLastChange: 'Son Güncelleme Farkına Bak',
+    pillarSource: 'İndirme Kaynağı',
+    pillarBehavior: 'Zararlı Davranış',
+    pillarCommunity: 'Topluluk Güveni',
+    pillarIntegrity: 'Dosya Bütünlüğü',
+    whyThisResult: 'İnceleme Özeti',
+    advancedSourceBtn: 'Gelişmiş: Kurulum Kodunu Gör',
+    noScanYet: 'Henüz bir uygulama taranmadı.',
+    updatesTitle: 'Güncelleme Kalkanı',
+    updatesSubtitle: 'Bekleyen uygulama güncellemelerinde şüpheli kaynak değişikliği veya sonradan eklenen zararlı kod olup olmadığını denetler.',
+    scanUpdatesBtn: 'Güncellemeleri Denetle',
+    colApp: 'Uygulama',
+    colVersion: 'Sürüm',
+    colSafety: 'Güvenlik Durumu',
+    colTrust: 'Güven Puanı',
+    colAction: 'Detay',
+    updatesHint: 'Bilgisayarınızdaki bekleyen AUR güncellemelerini kontrol etmek için "Güncellemeleri Denetle" butonuna tıklayın.',
+    diffExplain: 'Önceki sürüm ile yeni sürüm arasındaki güvenlik farkları:',
+    showRawDiff: 'Gelişmiş: Satır satır teknik farkı (diff) göster',
+    filesTitle: 'İndirilen Dosya Kontrolü',
+    filesSubtitle: 'İnternetten indirdiğiniz bir uygulama paketini veya dosyayı küresel zararlı yazılım veritabanlarında (MalwareBazaar / VirusTotal) sorgulayın.',
+    hashCheckTitle: 'Dosya Virüs & İtibar Sorgusu',
+    hashCheckDesc: 'Dosya internete yüklenmez — yalnızca dijital parmak izi (SHA-256) kontrol edilir.',
+    checkFileBtn: 'Dosyayı Kontrol Et',
+    advancedScriptSummary: 'Gelişmiş: Manuel kurulum betiği (PKGBUILD / .install) test et',
+    runScriptCheck: 'Betiği Tara',
+    settingsTitle: 'Koruma Ayarları',
+    settingsSubtitle: "AurShield'in kurulum ve güncellemeler sırasında sizi nasıl koruyacağını özelleştirin.",
+    setAutoBlock: 'Tehlikeli Uygulamaları Otomatik Engelle',
+    setAutoBlockDesc: 'Yüksek veya kritik risk tespit edildiğinde kurulum başlamadan önce onayınızı ister.',
+    setTypo: 'Sahte / Taklit Uygulama Koruması',
+    setTypoDesc: 'Popüler programların adını taklit eden zararlı paketleri uyarır.',
+    setStrictness: 'Koruma Hassasiyeti',
+    setStrictnessDesc: 'Hangi risk düzeyinde otomatik uyarı ve engelleme devreye girsin?',
+    advancedHookSummary: 'Gelişmiş: Pacman sistem kancası (ALPM Hook) ve özel YARA kuralları',
     copyBtn: 'Kopyala',
-    riskConfirmTitle: 'Yüksek Riskli Paket Uyarısı',
-    riskConfirmBody: 'Bu pakette ciddi güvenlik bulguları tespit edildi. Yine de terminalde kurulumu başlatmak istiyor musunuz?',
-    cancelSafe: 'İptal Et (Güvende Kal)',
-    proceedRisky: 'Riski Bilerek Devam Et',
-    cleanMsg: '✓ Şüpheli bir bulgu tespit edilmedi.'
+    flaggedLinesNote: 'Riskli bulunan satırlar kırmızı ile işaretlenir.',
+    riskConfirmTitle: 'Bu Uygulamayı Kurmanız Önerilmez',
+    riskConfirmBody: 'AurShield bu uygulamada bilgisayarınıza veya hesaplarınıza zarar verebilecek ciddi tehditler tespit etti. Yine de devam etmek istediğinize emin misiniz?',
+    cancelSafe: 'Vazgeç ve Güvende Kal',
+    proceedRisky: 'Riski Bilerek Kur',
+    techEvidence: 'Teknik kanıtı ve kod satırını gör',
+    cleanSummary: 'Bu uygulamada zararlı yazılım, gizli veri sızdırma veya şüpheli bir kurulum adımı bulunmadı. Güvenle kurabilirsiniz.'
   },
   en: {
-    scanBtn: 'Scan Before Install',
+    tagline: 'Security Shield',
+    navHome: 'Overview',
+    navScan: 'Scan App',
+    navUpdates: 'Update Shield',
+    navFiles: 'File Check',
+    navSettings: 'Protection',
+    protectedTitle: 'Protection Active',
+    unprotectedTitle: 'Partial Protection',
+    homeTitle: 'Security Overview',
+    homeSubtitle: 'One-click protection against malicious AUR apps and compromised updates.',
+    heroProtected: 'Your PC is Protected by AurShield',
+    heroProtectedDesc: 'Before installing any AUR app, type its name below to check if it is safe in seconds.',
+    ctaScanApp: 'Scan an App',
+    ctaCheckUpdates: 'Check Updates',
+    checkNow: 'Is it safe?',
+    kpiProtection: 'Install Shield',
+    kpiProtectionNote: 'Blocks dangerous installs before they start',
+    kpiRules: 'Active Threat Rules',
+    kpiRulesNote: 'Infostealers, backdoors, lookalikes & YARA',
+    kpiEnv: 'System',
+    scanTitle: 'App Safety Check',
+    scanSubtitle: 'Check if an application is trustworthy in plain language before installing it.',
+    scanAction: 'Scan',
     scanning: 'Scanning...',
-    quickLabel: 'Quick live AUR test:',
-    tabScanner: 'Package Scanner',
-    tabUpdates: 'Updates & Diff',
-    tabCustom: 'PKGBUILD & Hash Lab',
-    tabProtection: 'System Protection & Hook',
-    readyDesc: 'Enter an AUR package name and click "Scan Before Install".',
-    waitingDesc: 'Waiting for scan...',
-    viewSource: 'Inspect PKGBUILD Source',
-    viewDiff: 'Latest Update Diff',
-    metaVersion: 'Version',
-    metaMaintainer: 'Maintainer',
-    metaVotes: 'Votes / Popularity',
-    metaFiles: 'Scanned Files',
-    copyCmd: 'Copy Command',
-    installTerminal: 'Safe Install in Terminal',
-    findingsTitle: 'Security Findings',
-    noScanYet: 'No scan performed yet.',
-    updatesTitle: 'Pending AUR Updates & Git Diff',
-    updatesDesc: 'Scans pending paru/yay AUR updates and analyzes recent git commit diffs.',
-    refreshUpdates: 'Scan Updates (paru -Qua)',
-    colPkg: 'Package',
-    colVer: 'Version',
-    colVerdict: 'Verdict',
-    colScore: 'Score',
-    colAction: 'Action',
-    updatesEmpty: 'Click "Scan Updates" to inspect pending AUR upgrades.',
-    customTitle: 'Rust + YARA PKGBUILD / .install Analyzer',
-    customDesc: 'Pasted scripts are analyzed directly by the Rust static analyzer + YARA rule engine.',
-    runCustomBtn: 'Analyze with Rust + YARA',
-    fileType: 'File type',
-    analysisResult: 'Analysis Result',
-    hashTitle: 'MalwareBazaar & VirusTotal SHA-256 File Lookup',
-    hashDesc: 'Computes SHA-256 of any local .pkg.tar.zst or binary and queries threat intelligence feeds.',
-    hashBtn: 'Lookup SHA-256',
-    hookTitle: 'Pacman PreTransaction Hook Configuration',
-    hookThreshold: 'Auto-Block Threshold',
+    popularExamples: 'Quick check:',
+    trustWord: 'Trust',
+    safeInstallBtn: 'Install Safely',
+    blockedInstallBtn: 'Install Blocked',
+    checkLastChange: 'Inspect Latest Update',
+    pillarSource: 'Download Source',
+    pillarBehavior: 'Threat Behavior',
+    pillarCommunity: 'Community Trust',
+    pillarIntegrity: 'File Integrity',
+    whyThisResult: 'Review Summary',
+    advancedSourceBtn: 'Advanced: View Install Script',
+    noScanYet: 'No application scanned yet.',
+    updatesTitle: 'Update Shield',
+    updatesSubtitle: 'Checks pending updates for sudden download domain changes or newly injected malware.',
+    scanUpdatesBtn: 'Check Pending Updates',
+    colApp: 'Application',
+    colVersion: 'Version',
+    colSafety: 'Safety Status',
+    colTrust: 'Trust Score',
+    colAction: 'Details',
+    updatesHint: 'Click "Check Pending Updates" to inspect AUR upgrades waiting on your system.',
+    diffExplain: 'Security differences between the previous and new version:',
+    showRawDiff: 'Advanced: View line-by-line technical diff',
+    filesTitle: 'Downloaded File Check',
+    filesSubtitle: 'Verify any downloaded package or binary against MalwareBazaar & VirusTotal threat feeds.',
+    hashCheckTitle: 'File Reputation Lookup',
+    hashCheckDesc: 'Files are never uploaded — only their SHA-256 fingerprint is checked.',
+    checkFileBtn: 'Check File',
+    advancedScriptSummary: 'Advanced: Manually test a PKGBUILD / .install script',
+    runScriptCheck: 'Scan Script',
+    settingsTitle: 'Protection Settings',
+    settingsSubtitle: 'Customize how AurShield protects your installs and updates.',
+    setAutoBlock: 'Automatically Block Dangerous Apps',
+    setAutoBlockDesc: 'Asks for explicit confirmation before allowing high or critical risk apps.',
+    setTypo: 'Fake / Lookalike App Protection',
+    setTypoDesc: 'Warns you when a package mimics the name of a popular app.',
+    setStrictness: 'Protection Sensitivity',
+    setStrictnessDesc: 'Choose which risk level triggers automatic blocking.',
+    advancedHookSummary: 'Advanced: Pacman ALPM Hook & custom YARA rules',
     copyBtn: 'Copy',
-    riskConfirmTitle: 'High Risk Package Warning',
-    riskConfirmBody: 'Serious security findings were detected in this package. Launch terminal install anyway?',
-    cancelSafe: 'Cancel (Stay Safe)',
-    proceedRisky: 'Proceed at Own Risk',
-    cleanMsg: '✓ No suspicious findings detected.'
+    flaggedLinesNote: 'Risky lines are highlighted in red.',
+    riskConfirmTitle: 'Installing This App Is Not Recommended',
+    riskConfirmBody: 'AurShield detected serious threats that could harm your PC or steal personal data. Are you sure you want to continue?',
+    cancelSafe: 'Cancel & Stay Safe',
+    proceedRisky: 'Install at Own Risk',
+    techEvidence: 'View technical evidence & code',
+    cleanSummary: 'No malware, hidden data theft, or suspicious install steps were found. Safe to install.'
   }
 };
 
-function t(key) {
-  return I18N[lang][key] || key;
-}
+function t(k) { return I18N[lang][k] || k; }
 
-function applyTranslations() {
-  document.documentElement.lang = lang;
-  document.querySelectorAll('[data-i18n]').forEach(el => {
-    const k = el.dataset.i18n;
-    if (I18N[lang][k]) el.textContent = I18N[lang][k];
-  });
-  document.getElementById('lang-toggle-btn').textContent = lang === 'tr' ? 'TR → EN' : 'EN → TR';
-  if (lastScan) renderScanResult(lastScan);
-  if (lastCustomReport) renderCustomReport(lastCustomReport);
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function showToast(msg) {
@@ -119,181 +164,261 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add('hidden'), 3400);
+  el._timer = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Navigation Controller
+const navButtons = Array.from(document.querySelectorAll('.nav-btn'));
+const viewSections = Array.from(document.querySelectorAll('.view-section'));
+
+function switchView(viewName) {
+  navButtons.forEach(btn => {
+    const active = btn.dataset.view === viewName;
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  viewSections.forEach(sec => {
+    sec.hidden = sec.id !== `view-${viewName}`;
+  });
 }
 
-function verdictMeta(verdict) {
+navButtons.forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+
+document.querySelectorAll('[data-jump]').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.jump));
+});
+
+// Human-friendly Verdict Mapper (Converts internal risk score 0..100 to intuitive Trust Score 100..0)
+function verdictInfo(verdict, targetName) {
   const tr = lang === 'tr';
-  switch (verdict) {
-    case 'critical':
-      return {
-        label: tr ? 'KRİTİK TEHLİKE — KURMAYIN' : 'CRITICAL DANGER — DO NOT INSTALL',
-        cls: 'tint-error',
-        stroke: 'var(--error)',
-        advice: tr ? 'Doğrudan zararlı yazılım davranışları tespit edildi. Kurulum önerilmez.' : 'Direct malicious behavior detected. Installation is strongly discouraged.'
-      };
-    case 'high':
-      return {
-        label: tr ? 'YÜKSEK RİSK — ÖNERİLMEZ' : 'HIGH RISK — NOT RECOMMENDED',
-        cls: 'tint-error',
-        stroke: 'var(--error)',
-        advice: tr ? 'Güçlü şüpheli davranışlar bulundu. Kaynağı incelemeden kurmayın.' : 'Strong suspicious indicators found. Audit source files before installing.'
-      };
-    case 'medium':
-      return {
-        label: tr ? 'ORTA RİSK — İNCELEYİN' : 'MEDIUM RISK — REVIEW',
-        cls: 'tint-warning',
-        stroke: 'var(--warning)',
-        advice: tr ? 'Dikkat edilmesi gereken bütünlük veya itibar uyarıları mevcut.' : 'Integrity or reputation warnings require review.'
-      };
-    case 'low':
-      return {
-        label: tr ? 'DÜŞÜK RİSK' : 'LOW RISK',
-        cls: 'tint-info',
-        stroke: 'var(--info)',
-        advice: tr ? 'Küçük hijyen uyarıları bulundu, genel olarak düşük riskli.' : 'Minor hygiene notices found; overall low risk.'
-      };
-    default:
-      return {
-        label: tr ? 'GÜVENLİ' : 'SAFE',
-        cls: 'tint-success',
-        stroke: 'var(--success)',
-        advice: tr ? 'Bilinen zararlı kalıp veya ciddi itibar sorunu tespit edilmedi.' : 'No known malicious patterns or reputation issues detected.'
-      };
+  if (verdict === 'critical') {
+    return {
+      cardClass: 'state-danger',
+      pillClass: 'badge-danger',
+      stroke: 'var(--error)',
+      pill: tr ? 'TEHLİKELİ — KURMAYIN' : 'DANGEROUS — DO NOT INSTALL',
+      headline: tr ? `'${targetName}' ciddi güvenlik tehdidi içeriyor` : `'${targetName}' contains serious security threats`,
+      sub: tr ? 'Bu uygulama bilgisayarınızdan veri çalabilir veya izniniz olmadan gizli komut çalıştırabilir.' : 'This app may steal personal data or run hidden malicious commands.'
+    };
   }
+  if (verdict === 'high') {
+    return {
+      cardClass: 'state-danger',
+      pillClass: 'badge-danger',
+      stroke: 'var(--error)',
+      pill: tr ? 'YÜKSEK RİSK — ÖNERİLMEZ' : 'HIGH RISK — NOT RECOMMENDED',
+      headline: tr ? `'${targetName}' güvenli görünmüyor` : `'${targetName}' looks unsafe`,
+      sub: tr ? 'Şüpheli davranışlar veya sahte uygulama belirtileri bulundu. Emin değilseniz kurmayın.' : 'Suspicious behavior or lookalike signals were found. Do not install unless verified.'
+    };
+  }
+  if (verdict === 'medium') {
+    return {
+      cardClass: 'state-warn',
+      pillClass: 'badge-warn',
+      stroke: 'var(--warning)',
+      pill: tr ? 'DİKKATLİ OLUN' : 'PROCEED WITH CAUTION',
+      headline: tr ? `'${targetName}' için bazı uyarılar var` : `'${targetName}' has a few warnings`,
+      sub: tr ? 'Doğrudan virüs bulunmadı ancak dosya doğrulaması veya topluluk güveni zayıf.' : 'No direct malware found, but verification or community trust is limited.'
+    };
+  }
+  return {
+    cardClass: 'state-safe',
+    pillClass: 'badge-safe',
+    stroke: 'var(--success)',
+    pill: tr ? 'GÜVENLE KURABİLİRSİNİZ' : 'SAFE TO INSTALL',
+    headline: tr ? `'${targetName}' temiz ve güvenilir görünüyor` : `'${targetName}' looks clean and safe`,
+    sub: tr ? 'Bilinen zararlı yazılım, gizli indirme veya şüpheli bir kurulum adımı tespit edilmedi.' : 'No known malware, hidden downloads, or suspicious install steps detected.'
+  };
 }
 
-function sevMeta(sev) {
+function sevBadge(sev) {
   const tr = lang === 'tr';
-  switch (sev) {
-    case 'critical': return { label: tr ? 'KRİTİK' : 'CRITICAL', cls: 'tint-error' };
-    case 'high': return { label: tr ? 'YÜKSEK' : 'HIGH', cls: 'tint-error' };
-    case 'medium': return { label: tr ? 'ORTA' : 'MEDIUM', cls: 'tint-warning' };
-    case 'low': return { label: tr ? 'DÜŞÜK' : 'LOW', cls: 'tint-info' };
-    default: return { label: tr ? 'BİLGİ' : 'INFO', cls: 'tint-primary' };
-  }
+  if (sev === 'critical') return { cls: 'badge-danger', txt: tr ? 'Kritik Tehlike' : 'Critical' };
+  if (sev === 'high') return { cls: 'badge-danger', txt: tr ? 'Yüksek Risk' : 'High Risk' };
+  if (sev === 'medium') return { cls: 'badge-warn', txt: tr ? 'Dikkat' : 'Caution' };
+  if (sev === 'low') return { cls: 'badge-info', txt: tr ? 'Küçük Not' : 'Minor' };
+  return { cls: 'badge-info', txt: tr ? 'Bilgi' : 'Info' };
 }
 
-function renderFindingsInto(container, findings) {
+function renderPlainReasons(container, findings) {
   if (!findings || findings.length === 0) {
-    container.innerHTML = `<div class="sub-card tint-success" style="font-size:12px;">${t('cleanMsg')}</div>`;
+    container.innerHTML = `
+      <div class="reason-item" style="border-color:color-mix(in srgb, var(--success) 35%, var(--border));">
+        <div class="reason-head">
+          <h5 class="reason-title" style="color:var(--success);">✓ ${lang === 'tr' ? 'Her şey yolunda görünüyor' : 'Everything looks good'}</h5>
+        </div>
+        <p class="reason-explain">${t('cleanSummary')}</p>
+      </div>`;
     return;
   }
+
   container.innerHTML = findings.map(f => {
-    const s = sevMeta(f.severity);
+    const sb = sevBadge(f.severity);
     const title = lang === 'tr' ? f.title_tr : f.title_en;
-    const explanation = lang === 'tr' ? f.explanation_tr : f.explanation_en;
-    const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : 'AUR Metadata';
+    const explain = lang === 'tr' ? f.explanation_tr : f.explanation_en;
+    const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : 'AUR';
+    const hasTech = Boolean(f.snippet || f.file);
+
     return `
-      <article class="finding-card">
-        <div class="finding-top">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="pill ${s.cls}">${s.label}</span>
-            <span class="mono muted" style="font-size:12px;">[${escapeHtml(f.rule_id)}]</span>
-            <span class="finding-title">${escapeHtml(title)}</span>
-          </div>
-          <span class="mono muted" style="font-size:12px;">${escapeHtml(loc)}</span>
+      <article class="reason-item">
+        <div class="reason-head">
+          <h5 class="reason-title">${escapeHtml(title)}</h5>
+          <span class="badge ${sb.cls}">${sb.txt}</span>
         </div>
-        <p class="muted" style="margin:0;font-size:12px;">${escapeHtml(explanation)}</p>
-        ${f.snippet ? `<pre class="code-block">${escapeHtml(f.snippet)}</pre>` : ''}
+        <p class="reason-explain">${escapeHtml(explain)}</p>
+        ${hasTech ? `
+          <details class="tech-drawer">
+            <summary>${t('techEvidence')} (${escapeHtml(f.rule_id)} · ${escapeHtml(loc)})</summary>
+            ${f.snippet ? `<pre class="code-box">${escapeHtml(f.snippet)}</pre>` : `<div style="font-size:12px;color:var(--muted);margin-top:6px;">${escapeHtml(loc)}</div>`}
+          </details>
+        ` : ''}
       </article>
     `;
   }).join('');
 }
 
+function updateTrustPillars(report) {
+  const tr = lang === 'tr';
+  const ids = new Set((report.findings || []).map(f => f.rule_id));
+  const cats = new Set((report.findings || []).map(f => f.category));
+
+  const setPillar = (id, stateClass, text) => {
+    const el = document.getElementById(id);
+    el.className = `pillar-state ${stateClass}`;
+    el.textContent = text;
+  };
+
+  // 1. Source
+  if (ids.has('AS006') || ids.has('AS402')) {
+    setPillar('pillar-source', 'bad', tr ? '✕ Şüpheli adres' : '✕ Suspicious host');
+  } else if (ids.has('AS201') || ids.has('AS202')) {
+    setPillar('pillar-source', 'warn', tr ? '! Doğrulanmamış' : '! Unfamiliar host');
+  } else {
+    setPillar('pillar-source', 'ok', tr ? '✓ Güvenilir kaynak' : '✓ Trusted source');
+  }
+
+  // 2. Behavior
+  const badBehavior = ['download_and_execute', 'obfuscation', 'reverse_shell', 'credential_theft', 'privilege_escalation', 'trojan_source', 'network_in_hook', 'persistence']
+    .some(c => cats.has(c));
+  if (badBehavior) {
+    setPillar('pillar-behavior', 'bad', tr ? '✕ Tehdit bulundu' : '✕ Threat detected');
+  } else {
+    setPillar('pillar-behavior', 'ok', tr ? '✓ Temiz' : '✓ Clean');
+  }
+
+  // 3. Community
+  const lowCommunityTrust = report.aur_info && (!report.aur_info.Maintainer || report.aur_info.NumVotes < 5);
+  if (cats.has('typosquatting')) {
+    setPillar('pillar-community', 'bad', tr ? '✕ Taklit isim!' : '✕ Lookalike name!');
+  } else if (ids.has('AS301') || ids.has('AS302') || ids.has('AS304') || lowCommunityTrust) {
+    setPillar('pillar-community', 'warn', tr ? '! Yeni / Sahipsiz' : '! New / Orphaned');
+  } else {
+    setPillar('pillar-community', 'ok', tr ? '✓ Topluluk onaylı' : '✓ Established');
+  }
+
+  // 4. Integrity
+  if (ids.has('AS203') || ids.has('AS205') || ids.has('AS501')) {
+    setPillar('pillar-integrity', 'bad', tr ? '✕ Doğrulama yok' : '✕ Unverified');
+  } else if (ids.has('AS204')) {
+    setPillar('pillar-integrity', 'warn', tr ? '! Eski doğrulama' : '! Weak hash');
+  } else {
+    setPillar('pillar-integrity', 'ok', tr ? '✓ Doğrulandı' : '✓ Verified');
+  }
+}
+
 function renderScanResult(data) {
   lastScan = data;
   const { report } = data;
-  const vm = verdictMeta(report.verdict);
+  const trustScore = Math.max(0, 100 - report.score);
+  const vi = verdictInfo(report.verdict, report.target);
 
-  const circumference = 2 * Math.PI * 50;
-  const arc = document.getElementById('risk-arc');
-  arc.style.strokeDashoffset = (circumference * (1 - report.score / 100)).toFixed(2);
-  arc.style.stroke = vm.stroke;
+  const card = document.getElementById('verdict-card');
+  card.className = `verdict-card ${vi.cardClass}`;
 
-  document.getElementById('risk-score').textContent = report.score;
+  const circumference = 2 * Math.PI * 42;
+  const arc = document.getElementById('trust-arc');
+  // Show full colored ring for clarity (green 100 trust, red when dangerous)
+  const ratio = report.verdict === 'critical' || report.verdict === 'high' ? 1 : Math.max(0.15, trustScore / 100);
+  arc.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(2);
+  arc.style.stroke = vi.stroke;
+
+  document.getElementById('trust-score-num').textContent = trustScore;
   const pill = document.getElementById('verdict-pill');
-  pill.textContent = vm.label;
-  pill.className = `pill ${vm.cls}`;
-  document.getElementById('verdict-desc').textContent = vm.advice;
+  pill.textContent = vi.pill;
+  pill.className = `badge ${vi.pillClass}`;
 
-  document.getElementById('pkg-title').textContent = report.target;
-  document.getElementById('pkg-desc').textContent = report.aur_info?.Description || (lang === 'tr' ? 'Yerel paket taraması' : 'Local package scan');
-  document.getElementById('meta-version').textContent = report.aur_info?.Version || '—';
-  document.getElementById('meta-maintainer').textContent = report.aur_info
-    ? (report.aur_info.Maintainer || 'NONE (Orphan)')
-    : 'Local';
-  document.getElementById('meta-votes').textContent = report.aur_info
-    ? `${report.aur_info.NumVotes} (${report.aur_info.Popularity.toFixed(2)})`
-    : '—';
-  document.getElementById('meta-files').textContent = (report.scanned_files || []).join(', ') || '—';
+  document.getElementById('verdict-headline').textContent = vi.headline;
+  document.getElementById('verdict-sub').textContent = vi.sub;
 
-  document.getElementById('cli-hint').textContent = `$ aurshield install ${report.target}`;
-  document.getElementById('inspect-source-btn').disabled = Object.keys(data.files || {}).length === 0;
-  document.getElementById('inspect-diff-btn').disabled = !report.aur_info;
-  document.getElementById('copy-install-btn').disabled = false;
-
-  const launchBtn = document.getElementById('launch-install-btn');
-  launchBtn.disabled = !report.aur_info;
-  if (report.verdict === 'critical' || report.verdict === 'high') {
-    launchBtn.className = 'btn btn-sm tint-error';
-    launchBtn.textContent = lang === 'tr' ? 'Riskli — Kurulum Engellendi' : 'Risky — Install Blocked';
+  const metaEl = document.getElementById('verdict-meta');
+  if (report.aur_info) {
+    const maintainer = report.aur_info.Maintainer || (lang === 'tr' ? 'Bakımcısı yok' : 'No maintainer');
+    metaEl.innerHTML = `
+      <span>${lang === 'tr' ? 'Sürüm' : 'Version'}: <strong>${escapeHtml(report.aur_info.Version)}</strong></span>
+      <span>·</span>
+      <span>${lang === 'tr' ? 'Geliştirici/Bakımcı' : 'Maintainer'}: <strong>${escapeHtml(maintainer)}</strong></span>
+      <span>·</span>
+      <span>${lang === 'tr' ? 'Kullanıcı oyu' : 'Votes'}: <strong>${report.aur_info.NumVotes}</strong></span>
+    `;
   } else {
-    launchBtn.className = 'btn btn-primary btn-sm';
-    launchBtn.textContent = t('installTerminal');
+    metaEl.textContent = '';
   }
 
-  document.getElementById('findings-count').textContent = report.findings.length;
-  renderFindingsInto(document.getElementById('findings-list'), report.findings);
-}
+  updateTrustPillars(report);
 
-function renderCustomReport(report) {
-  lastCustomReport = report;
-  const vm = verdictMeta(report.verdict);
-  const pill = document.getElementById('custom-pill');
-  pill.textContent = `${report.score}/100 · ${vm.label}`;
-  pill.className = `pill ${vm.cls}`;
-  renderFindingsInto(document.getElementById('custom-findings'), report.findings);
+  document.getElementById('inspect-source-btn').disabled = Object.keys(data.files || {}).length === 0;
+  document.getElementById('inspect-diff-btn').disabled = !report.aur_info;
+
+  const installBtn = document.getElementById('launch-install-btn');
+  installBtn.disabled = !report.aur_info;
+  if (report.verdict === 'critical' || report.verdict === 'high') {
+    installBtn.className = 'btn btn-danger';
+    installBtn.textContent = t('blockedInstallBtn');
+  } else {
+    installBtn.className = 'btn btn-primary';
+    installBtn.textContent = t('safeInstallBtn');
+  }
+
+  renderPlainReasons(document.getElementById('findings-list'), report.findings);
 }
 
 async function runAurScan(pkgName) {
+  switchView('scan');
+  document.getElementById('pkg-input').value = pkgName;
   if (!invoke) return;
+
   const btn = document.getElementById('scan-btn');
   btn.disabled = true;
   btn.textContent = t('scanning');
   try {
     const res = await invoke('scan_aur_package_cmd', { package: pkgName });
     renderScanResult(res);
-    showToast(`${pkgName}: ${res.report.score}/100`);
   } catch (err) {
-    showToast(`Error: ${err}`);
+    showToast(`${err}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = t('scanBtn');
+    btn.textContent = t('scanAction');
   }
 }
 
 async function runDiffScan(pkgName) {
   if (!invoke) return;
-  showToast(`Diff: ${pkgName}...`);
   try {
     const res = await invoke('scan_aur_diff_cmd', { package: pkgName });
-    activateTab(document.getElementById('tab-updates'));
+    switchView('updates');
     const card = document.getElementById('diff-card');
     card.classList.remove('hidden');
     document.getElementById('diff-title').textContent = `${pkgName} (${res.old_commit} → ${res.new_commit})`;
-    const vm = verdictMeta(res.report.verdict);
-    const vEl = document.getElementById('diff-verdict');
-    vEl.textContent = `${res.report.score}/100 · ${vm.label}`;
-    vEl.className = `pill ${vm.cls}`;
-    renderFindingsInto(document.getElementById('diff-findings'), res.report.findings);
+    const vi = verdictInfo(res.report.verdict, pkgName);
+    const badge = document.getElementById('diff-verdict');
+    badge.textContent = vi.pill;
+    badge.className = `badge ${vi.pillClass}`;
+    renderPlainReasons(document.getElementById('diff-findings'), res.report.findings);
     document.getElementById('diff-output').textContent = res.diff_lines.map(l => l.text).join('\n');
   } catch (err) {
-    showToast(`Diff error: ${err}`);
+    showToast(`${err}`);
   }
 }
 
@@ -307,135 +432,144 @@ async function doTerminalInstall(pkgName) {
   }
 }
 
-// Accessible tabs
-const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
-
-function activateTab(tab, moveFocus = false) {
-  const targetId = tab.id.replace('tab-', 'panel-');
-  tabs.forEach(t => {
-    const selected = t === tab;
-    t.setAttribute('aria-selected', String(selected));
-    t.tabIndex = selected ? 0 : -1;
+function applyTranslations() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.dataset.i18n;
+    if (I18N[lang][k]) el.textContent = I18N[lang][k];
   });
-  panels.forEach(p => {
-    if (p.id === targetId) p.hidden = false;
-    else p.setAttribute('hidden', 'until-found');
-  });
-  if (moveFocus) tab.focus();
+  document.getElementById('lang-btn').textContent = lang === 'tr' ? 'TR / EN' : 'EN / TR';
+  if (lastScan) renderScanResult(lastScan);
+  if (lastCustomReport) renderPlainReasons(document.getElementById('custom-findings'), lastCustomReport.findings);
 }
 
-tabs.forEach((tab, idx) => {
-  tab.addEventListener('click', () => activateTab(tab));
-  tab.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowRight') { e.preventDefault(); activateTab(tabs[(idx + 1) % tabs.length], true); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); activateTab(tabs[(idx - 1 + tabs.length) % tabs.length], true); }
-  });
-});
-
-// Language toggle
-document.getElementById('lang-toggle-btn').addEventListener('click', () => {
+// Wire Events
+document.getElementById('lang-btn').addEventListener('click', () => {
   lang = lang === 'tr' ? 'en' : 'tr';
   applyTranslations();
 });
 
-// Scan form & quick buttons
+document.getElementById('home-search-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = document.getElementById('home-search-input').value.trim();
+  if (q) runAurScan(q);
+});
+
 document.getElementById('scan-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  const val = document.getElementById('pkg-input').value.trim();
-  if (val) runAurScan(val);
+  const q = document.getElementById('pkg-input').value.trim();
+  if (q) runAurScan(q);
 });
 
 document.querySelectorAll('.quick-pkg').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.getElementById('pkg-input').value = btn.dataset.pkg;
-    activateTab(document.getElementById('tab-scanner'));
-    runAurScan(btn.dataset.pkg);
-  });
-});
-
-document.getElementById('inspect-source-btn').addEventListener('click', () => {
-  if (!lastScan) return;
-  const dialog = document.getElementById('source-dialog');
-  const box = document.getElementById('source-lines');
-  const flaggedLines = new Set(lastScan.report.findings.filter(f => f.line).map(f => `${f.file}:${f.line}`));
-
-  let html = '';
-  for (const [fname, content] of Object.entries(lastScan.files)) {
-    html += `<div style="padding:6px 4px;font-weight:700;color:var(--primary);">=== ${escapeHtml(fname)} ===</div>`;
-    content.split('\n').forEach((line, i) => {
-      const ln = i + 1;
-      const danger = flaggedLines.has(`${fname}:${ln}`);
-      html += `<div class="source-line ${danger ? 'tint-error' : ''}"><span class="source-ln">${ln}</span><span>${escapeHtml(line)}</span></div>`;
-    });
-  }
-  document.getElementById('source-dialog-title').textContent = `${lastScan.report.target} — Source`;
-  box.innerHTML = html;
-  dialog.showModal();
-});
-
-document.getElementById('inspect-diff-btn').addEventListener('click', () => {
-  if (lastScan?.report?.target) runDiffScan(lastScan.report.target);
-});
-
-document.getElementById('copy-install-btn').addEventListener('click', async () => {
-  if (!lastScan) return;
-  const cmd = `aurshield install ${lastScan.report.target}`;
-  try {
-    await navigator.clipboard.writeText(cmd);
-    showToast(`✓ ${cmd}`);
-  } catch {
-    showToast(cmd);
-  }
+  btn.addEventListener('click', () => runAurScan(btn.dataset.pkg));
 });
 
 const riskDialog = document.getElementById('risk-confirm-dialog');
 document.getElementById('launch-install-btn').addEventListener('click', () => {
   if (!lastScan) return;
   const v = lastScan.report.verdict;
-  if (v === 'high' || v === 'critical') {
-    riskDialog.showModal();
-  } else {
-    doTerminalInstall(lastScan.report.target);
-  }
+  if (v === 'high' || v === 'critical') riskDialog.showModal();
+  else doTerminalInstall(lastScan.report.target);
 });
 
 riskDialog.addEventListener('close', () => {
   const val = riskDialog.returnValue;
   riskDialog.returnValue = '';
-  if (val === 'proceed' && lastScan) {
-    doTerminalInstall(lastScan.report.target);
+  if (val === 'proceed' && lastScan) doTerminalInstall(lastScan.report.target);
+});
+
+document.getElementById('inspect-diff-btn').addEventListener('click', () => {
+  if (lastScan?.report?.target) runDiffScan(lastScan.report.target);
+});
+
+document.getElementById('inspect-source-btn').addEventListener('click', () => {
+  if (!lastScan) return;
+  const dialog = document.getElementById('source-dialog');
+  const box = document.getElementById('source-lines');
+  const flagged = new Set(lastScan.report.findings.filter(f => f.line).map(f => `${f.file}:${f.line}`));
+
+  let html = '';
+  for (const [fname, content] of Object.entries(lastScan.files)) {
+    html += `<div style="padding:6px 4px;font-weight:700;color:var(--primary);">${escapeHtml(fname)}</div>`;
+    content.split('\n').forEach((line, i) => {
+      const ln = i + 1;
+      const isFlagged = flagged.has(`${fname}:${ln}`);
+      html += `<div class="src-line ${isFlagged ? 'flagged' : ''}"><span class="src-ln">${ln}</span><span>${escapeHtml(line)}</span></div>`;
+    });
   }
+  document.getElementById('source-dialog-title').textContent = `${lastScan.report.target} — ${lang === 'tr' ? 'Kurulum Kaynağı' : 'Install Source'}`;
+  box.innerHTML = html;
+  dialog.showModal();
 });
 
 document.getElementById('refresh-updates-btn').addEventListener('click', async () => {
   if (!invoke) return;
   const tbody = document.getElementById('updates-tbody');
-  tbody.innerHTML = `<tr><td colspan="5" class="muted">${t('scanning')}</td></tr>`;
+  tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">${t('scanning')}</td></tr>`;
   try {
     const items = await invoke('list_pending_updates_cmd', { helper: null });
+    const riskyCount = items.filter(x => x.report && (x.report.verdict === 'high' || x.report.verdict === 'critical')).length;
+    const navBadge = document.getElementById('updates-nav-badge');
+    if (riskyCount > 0) {
+      navBadge.textContent = String(riskyCount);
+      navBadge.classList.remove('hidden');
+    } else {
+      navBadge.classList.add('hidden');
+    }
+
     if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="muted">✓ 0 pending AUR updates.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="color:var(--success);">✓ ${lang === 'tr' ? 'Tüm uygulamalarınız güncel.' : 'All apps are up to date.'}</td></tr>`;
       return;
     }
+
     tbody.innerHTML = items.map(item => {
-      const score = item.report ? item.report.score : '—';
-      const vm = item.report ? verdictMeta(item.report.verdict) : { label: 'Error', cls: 'tint-warning' };
+      const trust = item.report ? Math.max(0, 100 - item.report.score) : '—';
+      const vi = item.report ? verdictInfo(item.report.verdict, item.name) : { pill: 'Hata', pillClass: 'badge-warn' };
       return `
         <tr>
           <th scope="row">${escapeHtml(item.name)}</th>
-          <td class="mono muted">${escapeHtml(item.from_version)} → ${escapeHtml(item.to_version)}</td>
-          <td><span class="pill ${vm.cls}">${vm.label}</span></td>
-          <td class="mono">${score}/100</td>
-          <td><button type="button" class="btn btn-sm update-diff-btn" data-pkg="${escapeHtml(item.name)}">Diff</button></td>
+          <td style="color:var(--muted);font-family:var(--font-mono);font-size:12px;">${escapeHtml(item.from_version)} → ${escapeHtml(item.to_version)}</td>
+          <td><span class="badge ${vi.pillClass}">${vi.pill}</span></td>
+          <td style="font-weight:700;">${trust}/100</td>
+          <td><button type="button" class="btn btn-sm update-diff-btn" data-pkg="${escapeHtml(item.name)}">${lang === 'tr' ? 'İncele' : 'Inspect'}</button></td>
         </tr>
       `;
     }).join('');
+
     document.querySelectorAll('.update-diff-btn').forEach(b => {
       b.addEventListener('click', () => runDiffScan(b.dataset.pkg));
     });
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${escapeHtml(err)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">${escapeHtml(err)}</td></tr>`;
+  }
+});
+
+document.getElementById('hash-check-btn').addEventListener('click', async () => {
+  if (!invoke) return;
+  const filePath = document.getElementById('hash-file-input').value.trim();
+  if (!filePath) return;
+  const box = document.getElementById('hash-result-box');
+  box.classList.remove('hidden');
+  box.innerHTML = `<span style="color:var(--muted);">${t('scanning')}</span>`;
+  try {
+    const s = await invoke('check_file_hash_cmd', { filePath });
+    const danger = s.findings && s.findings.length > 0;
+    box.innerHTML = `
+      <div class="reason-head">
+        <h5 class="reason-title" style="color:${danger ? 'var(--error)' : 'var(--success)'};">
+          ${danger ? (lang === 'tr' ? '⚠ Bu dosya zararlı olarak raporlanmış!' : '⚠ Flagged as malware!') : (lang === 'tr' ? '✓ Bilinen bir zararlı yazılım kaydı bulunamadı' : '✓ No known malware record found')}
+        </h5>
+        <span class="badge ${danger ? 'badge-danger' : 'badge-safe'}">${danger ? 'TEHLİKELİ' : 'TEMİZ'}</span>
+      </div>
+      <p class="reason-explain">MalwareBazaar: <strong>${escapeHtml(s.malwarebazaar_status)}</strong> · VirusTotal: <strong>${escapeHtml(s.virustotal_status)}</strong></p>
+      <details class="tech-drawer">
+        <summary>SHA-256</summary>
+        <pre class="code-box">${escapeHtml(s.sha256)}</pre>
+      </details>
+    `;
+  } catch (err) {
+    box.innerHTML = `<span style="color:var(--error);">${escapeHtml(err)}</span>`;
   }
 });
 
@@ -445,28 +579,15 @@ document.getElementById('custom-scan-btn').addEventListener('click', async () =>
   const content = document.getElementById('custom-code').value;
   try {
     const report = await invoke('scan_custom_text_cmd', { filename, content });
-    renderCustomReport(report);
+    lastCustomReport = report;
+    const vi = verdictInfo(report.verdict, filename);
+    const pill = document.getElementById('custom-pill');
+    pill.textContent = `${Math.max(0, 100 - report.score)}/100 · ${vi.pill}`;
+    pill.className = `badge ${vi.pillClass}`;
+    pill.classList.remove('hidden');
+    renderPlainReasons(document.getElementById('custom-findings'), report.findings);
   } catch (err) {
-    showToast(`Error: ${err}`);
-  }
-});
-
-document.getElementById('hash-check-btn').addEventListener('click', async () => {
-  if (!invoke) return;
-  const filePath = document.getElementById('hash-file-input').value.trim();
-  if (!filePath) return;
-  const out = document.getElementById('hash-output');
-  out.classList.remove('hidden');
-  out.textContent = t('scanning');
-  try {
-    const summary = await invoke('check_file_hash_cmd', { filePath });
-    out.textContent = [
-      `SHA-256:        ${summary.sha256}`,
-      `MalwareBazaar:  ${summary.malwarebazaar_status}`,
-      `VirusTotal:     ${summary.virustotal_status}`
-    ].join('\n');
-  } catch (err) {
-    out.textContent = `Error: ${err}`;
+    showToast(`${err}`);
   }
 });
 
@@ -485,9 +606,9 @@ document.getElementById('copy-hook-btn').addEventListener('click', async () => {
   const txt = document.getElementById('hook-preview').textContent;
   try {
     await navigator.clipboard.writeText(txt);
-    showToast('✓ Copied');
+    showToast('✓ Kopyalandı');
   } catch {
-    showToast('Copy failed');
+    showToast('Kopyalanamadı');
   }
 });
 
@@ -496,19 +617,27 @@ async function init() {
   if (!invoke) return;
   try {
     const status = await invoke('get_system_status_cmd');
-    document.getElementById('distro-label').textContent = `${status.distro} · AUR Security Shield`;
-    const pill = document.getElementById('status-pill');
-    const helperTxt = status.detected_helper || 'paru/yay N/A';
+    const helper = status.detected_helper || 'paru';
+    document.getElementById('kpi-distro-val').textContent = status.distro;
+    document.getElementById('kpi-helper-note').textContent = `${helper} entegrasyonu hazır`;
+    document.getElementById('sidebar-status-sub').textContent = `${status.distro} · ${helper}`;
+
+    const dot = document.getElementById('sidebar-dot');
+    const kpiHook = document.getElementById('kpi-hook-val');
     if (status.hook_installed) {
-      pill.className = 'pill tint-success';
-      pill.innerHTML = `<span class="dot"></span>Hook Active · ${escapeHtml(helperTxt)}`;
+      dot.classList.remove('warn');
+      document.getElementById('sidebar-status-title').textContent = t('protectedTitle');
+      kpiHook.textContent = lang === 'tr' ? 'Açık' : 'Active';
+      kpiHook.style.color = 'var(--success)';
     } else {
-      pill.className = 'pill tint-warning';
-      pill.innerHTML = `<span class="dot"></span>Hook Not Installed · ${escapeHtml(helperTxt)}`;
+      dot.classList.add('warn');
+      document.getElementById('sidebar-status-title').textContent = t('unprotectedTitle');
+      kpiHook.textContent = lang === 'tr' ? 'Kurulmadı' : 'Inactive';
+      kpiHook.style.color = 'var(--warning)';
     }
     await refreshHookPreview();
   } catch (err) {
-    showToast(`Status error: ${err}`);
+    showToast(`${err}`);
   }
 }
 
