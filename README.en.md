@@ -173,21 +173,33 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 > **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.2-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
-### Option 2: Arch `PKGBUILD` (Local / AUR-Ready Recipes)
-The repository ships 3 AUR-ready recipes (see [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md) to publish on `aur.archlinux.org`):
-* `packaging/aur/aurshield/` (`aurshield` — stable source release package)
-* `packaging/aur/aurshield-bin/` (`aurshield-bin` — fast prebuilt binary package from GitHub Releases)
-* `packaging/aur/PKGBUILD` (`aurshield-git` & `aurshield-gui-git` — split CLI/GUI git packages)
+### Option 2: Install via Arch `PKGBUILD` (`makepkg`)
+Choose any of the 3 Arch package recipes (requires `sudo pacman -S --needed base-devel git`):
 
-```bash
-git clone https://github.com/yusuftwistter/aurshield.git
-cd aurshield/packaging/aur
-makepkg -si
-```
-* **`aurshield-git`:** Headless CLI, Pacman hook, and built-in YARA rules (no `webkit2gtk` required).
-* **`aurshield-gui-git`:** Tauri v2 desktop app, System Tray, `.desktop` launcher, and icon.
+* **Fastest — Prebuilt Binary (`aurshield-bin`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur/aurshield-bin
+  makepkg -si
+  ```
+* **Stable Release — Build from Source (`aurshield`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur/aurshield
+  makepkg -si
+  ```
+* **Development — Split CLI/GUI (`aurshield-git` & `aurshield-gui-git`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur
+  makepkg -si
+  ```
+  * **`aurshield-git`:** Headless CLI, Pacman hook, and built-in YARA rules (no `webkit2gtk` required).
+  * **`aurshield-gui-git`:** Tauri v2 desktop app, System Tray, `.desktop` launcher, and icon.
 
-### Option 3: Build from Source
+> **AUR Note:** Once uploaded to official AUR (`aur.archlinux.org`), users will be able to install directly via `paru -S aurshield-bin` or `yay -S aurshield`. Maintainer publishing guide: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
+
+### Option 3: Manual Build from Source
 No Node.js or `npm` required — the desktop frontend is 100% offline vanilla HTML/CSS/JS.
 
 ```bash
@@ -198,9 +210,10 @@ git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield
 cargo build --release --workspace
 
-# Install binaries and desktop entry
+# Install binaries, rules, and desktop entry
 sudo install -Dm755 target/release/aurshield /usr/local/bin/aurshield
 sudo install -Dm755 target/release/aurshield-gui /usr/local/bin/aurshield-gui
+sudo install -Dm644 rules/arch_linux_threats.yar /usr/share/aurshield/rules/arch_linux_threats.yar
 sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/aurshield.desktop
 sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x128/apps/aurshield.png
 ```
@@ -212,6 +225,10 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 > **Note:** The system-wide Pacman hook requires `aurshield` to be installed permanently (`.pkg.tar.zst`, AUR, or `install.sh`); installing a hook pointing to an ephemeral AppImage mount is blocked for safety.
+
+### Uninstall
+* **Installed via `pacman` / `makepkg`:** `sudo pacman -Rns aurshield-bin` (or `aurshield` / `aurshield-git aurshield-gui-git`), plus `sudo rm -f /etc/pacman.d/hooks/00-aurshield.hook` if enabled.
+* **Installed via tarball (`install.sh`):** Run `sudo ./uninstall.sh` inside the extracted folder.
 
 ---
 

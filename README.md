@@ -173,21 +173,33 @@ flowchart LR
   ```
 > **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.2-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
-### Yöntem 2: Arch `PKGBUILD` ile Yerel / AUR Kurulumu
-Depoda resmi AUR standartlarına hazır 3 paket tarifi yer alır (AUR'a yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md)):
-* `packaging/aur/aurshield/` (`aurshield` — kararlı sürümden kaynak derleme)
-* `packaging/aur/aurshield-bin/` (`aurshield-bin` — GitHub Releases üzerinden anında derlemesiz kurulum)
-* `packaging/aur/PKGBUILD` (`aurshield-git` & `aurshield-gui-git` — bölünmüş CLI/GUI geliştirme paketi)
+### Yöntem 2: Arch `PKGBUILD` ile Kurulum (`makepkg`)
+Arch Linux üzerinde `makepkg` ile 3 farklı paket seçeneğinden dilediğinizi kurabilirsiniz (`sudo pacman -S --needed base-devel git` kurulu olmalıdır):
 
-```bash
-git clone https://github.com/yusuftwistter/aurshield.git
-cd aurshield/packaging/aur
-makepkg -si
-```
-* **`aurshield-git`:** Sadece CLI, Pacman hook ve YARA kuralları (sunucu/minimal kurulumlar için `webkit2gtk` gerektirmez).
-* **`aurshield-gui-git`:** Tauri v2 masaüstü arayüzü, Sistem Tepsisi, `.desktop` başlatıcı ve uygulama ikonu.
+* **En Hızlı — Derlemesiz Hazır İkili (`aurshield-bin`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur/aurshield-bin
+  makepkg -si
+  ```
+* **Kararlı Sürüm — Kaynak Koddan (`aurshield`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur/aurshield
+  makepkg -si
+  ```
+* **Geliştirme Sürümü — Bölünmüş CLI/GUI (`aurshield-git` & `aurshield-gui-git`):**
+  ```bash
+  git clone https://github.com/yusuftwistter/aurshield.git
+  cd aurshield/packaging/aur
+  makepkg -si
+  ```
+  * **`aurshield-git`:** Sadece CLI, Pacman hook ve YARA kuralları (sunucu/minimal kurulumlar için `webkit2gtk` gerektirmez).
+  * **`aurshield-gui-git`:** Tauri v2 masaüstü arayüzü, Sistem Tepsisi, `.desktop` başlatıcı ve uygulama ikonu.
 
-### Yöntem 3: Kaynak Koddan Derleme
+> **AUR Notu:** Resmi AUR (`aur.archlinux.org`) kaydı tamamlandığında doğrudan `paru -S aurshield-bin` veya `yay -S aurshield` ile kurulabilecektir. Bakımcılar için yayınlama adımları: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
+
+### Yöntem 3: Kaynak Koddan Manuel Derleme
 Ön yüz tamamen çevrimdışı saf HTML/CSS/JS ile yazıldığı için **Node.js / npm kurulumu gerekmez**.
 
 ```bash
@@ -198,9 +210,10 @@ git clone https://github.com/yusuftwistter/aurshield.git
 cd aurshield
 cargo build --release --workspace
 
-# İkilileri ve masaüstü kısayolunu kur
+# İkilileri, kuralları ve masaüstü kısayolunu kur
 sudo install -Dm755 target/release/aurshield /usr/local/bin/aurshield
 sudo install -Dm755 target/release/aurshield-gui /usr/local/bin/aurshield-gui
+sudo install -Dm644 rules/arch_linux_threats.yar /usr/share/aurshield/rules/arch_linux_threats.yar
 sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/aurshield.desktop
 sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x128/apps/aurshield.png
 ```
@@ -212,6 +225,10 @@ sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x12
 sudo mkdir -p /etc/pacman.d/hooks && aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook
 ```
 > **Not:** Sistem geneli Pacman kancası için `aurshield` ikilisinin sistemde kalıcı olarak kurulu olması (`.pkg.tar.zst`, AUR veya `install.sh`) gerekir; geçici AppImage bağlama yolundan kanca kurulması güvenlik nedeniyle engellenir.
+
+### Kaldırma (Uninstall)
+* **Pacman / `makepkg` ile kurulduysa:** `sudo pacman -Rns aurshield-bin` (veya `aurshield` / `aurshield-git aurshield-gui-git`) ve varsa kanca için `sudo rm -f /etc/pacman.d/hooks/00-aurshield.hook`
+* **Hazır arşiv (`install.sh`) ile kurulduysa:** Arşiv klasöründe `sudo ./uninstall.sh` çalıştırın.
 
 ---
 
