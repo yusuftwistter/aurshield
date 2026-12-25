@@ -147,8 +147,8 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
 
 * **Portable AppImage (Run Directly Without Installing):**
   ```bash
-  chmod +x AurShield-0.1.0-x86_64.AppImage
-  ./AurShield-0.1.0-x86_64.AppImage
+  chmod +x AurShield-0.1.1-x86_64.AppImage
+  ./AurShield-0.1.1-x86_64.AppImage
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -156,11 +156,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
-  cd aurshield-0.1.0-x86_64-linux
+  tar -xzf aurshield-0.1.1-x86_64-linux.tar.gz
+  cd aurshield-0.1.1-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.0-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.1-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
 ```bash

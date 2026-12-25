@@ -147,8 +147,8 @@ flowchart LR
 
 * **Taşınabilir AppImage (Kurulumsuz Çalıştır):**
   ```bash
-  chmod +x AurShield-0.1.0-x86_64.AppImage
-  ./AurShield-0.1.0-x86_64.AppImage
+  chmod +x AurShield-0.1.1-x86_64.AppImage
+  ./AurShield-0.1.1-x86_64.AppImage
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -156,11 +156,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
-  cd aurshield-0.1.0-x86_64-linux
+  tar -xzf aurshield-0.1.1-x86_64-linux.tar.gz
+  cd aurshield-0.1.1-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.0-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.1-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
 ```bash
