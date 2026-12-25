@@ -9,11 +9,13 @@ let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
   auto_scan_interval_hours: 24,
+  notifications_enabled: true,
   typosquatting_protection: true,
   yara_enabled: true,
   threat_intel_enabled: true,
   block_threshold: 'high',
   language: 'tr',
+  trusted_packages: [],
   excluded_paths: ['/proc', '/sys', '/dev', '/run']
 };
 
@@ -223,7 +225,18 @@ const I18N = {
     setAutoBgDesc: 'Automatically scans your system on boot and at your chosen interval via systemd user timer.',
     setInterval: 'Auto-Scan Frequency',
     setIntervalDesc: 'How often should automatic background scanning run?',
-    setAutoInstall: 'Automatic Install Shield',
+    setNotify: 'Desktop Security Notifications',
+    setNotifyDesc: 'Shows instant KDE/GNOME/Wayland alerts when background scans or the install shield catch a threat.',
+    testNotifyBtn: 'Test Alert',
+    pkexecInstallBtn: '1-Click Install',
+    pkexecRemoveBtn: 'Remove',
+    whitelistTitle: 'Trusted Apps & Excluded Folders',
+    whitelistDesc: 'Add exceptions here if your own scripts or trusted apps trigger false alarms.',
+    trustedPkgsLabel: 'Trusted Packages',
+    excludedPathsLabel: 'Excluded Folders',
+    addBtn: 'Add',
+    trustAppBtn: 'Trust This App',
+    setAutoInstall: 'Automatic Install Shield (Pacman Hook)',
     setAutoInstallDesc: 'Blocks dangerous AUR packages before installation starts.',
     setTypo: 'Fake / Lookalike App Protection',
     setTypoDesc: 'Warns you when a package mimics the name of a popular app.',
@@ -509,6 +522,16 @@ function renderScanResult(data) {
   updateTrustPillars(report);
   document.getElementById('inspect-source-btn').disabled = Object.keys(data.files || {}).length === 0;
   document.getElementById('inspect-diff-btn').disabled = !report.aur_info;
+  const trustBtn = document.getElementById('trust-pkg-btn');
+  if (trustBtn) {
+    trustBtn.disabled = !report.aur_info;
+    const isTrusted = (currentSettings.trusted_packages || []).some(
+      p => p.toLowerCase() === report.target.toLowerCase()
+    );
+    trustBtn.textContent = isTrusted
+      ? (lang === 'tr' ? '✓ Güvenilenlerde' : '✓ Trusted')
+      : (lang === 'tr' ? 'Bu Uygulamaya Güven' : 'Trust This App');
+  }
 
   const installBtn = document.getElementById('launch-install-btn');
   installBtn.disabled = !report.aur_info;
@@ -636,36 +659,71 @@ async function refreshVaultAndHistory() {
   }
 }
 
-// --- SETTINGS & AUTO-SCAN PERSISTENCE ---
+// --- SETTINGS, WHITELIST & AUTO-SCAN PERSISTENCE ---
+function renderWhitelistChips() {
+  const pkgBox = document.getElementById('trusted-pkgs-list');
+  const pathBox = document.getElementById('excluded-paths-list');
+  if (pkgBox) {
+    const pkgs = currentSettings.trusted_packages || [];
+    pkgBox.innerHTML = pkgs.length === 0
+      ? `<span style="font-size:12px;color:var(--muted);">${lang === 'tr' ? 'Henüz eklenmedi' : 'None yet'}</span>`
+      : pkgs.map(p => `<button type="button" class="chip remove-trusted-pkg" data-pkg="${escapeHtml(p)}">${escapeHtml(p)} ✕</button>`).join('');
+    pkgBox.querySelectorAll('.remove-trusted-pkg').forEach(b => {
+      b.addEventListener('click', () => {
+        currentSettings.trusted_packages = (currentSettings.trusted_packages || []).filter(x => x !== b.dataset.pkg);
+        persistCurrentSettings();
+      });
+    });
+  }
+  if (pathBox) {
+    const paths = currentSettings.excluded_paths || [];
+    pathBox.innerHTML = paths.map(p => `<button type="button" class="chip remove-exclude-path" data-path="${escapeHtml(p)}">${escapeHtml(p)} ✕</button>`).join('');
+    pathBox.querySelectorAll('.remove-exclude-path').forEach(b => {
+      b.addEventListener('click', () => {
+        currentSettings.excluded_paths = (currentSettings.excluded_paths || []).filter(x => x !== b.dataset.path);
+        persistCurrentSettings();
+      });
+    });
+  }
+}
+
 function syncSettingsForm(s) {
-  currentSettings = s;
-  document.getElementById('opt-auto-bg').checked = Boolean(s.auto_scan_background);
-  document.getElementById('opt-interval').value = String(s.auto_scan_interval_hours || 24);
-  document.getElementById('opt-auto-install').checked = Boolean(s.auto_scan_on_install);
-  document.getElementById('opt-typo').checked = Boolean(s.typosquatting_protection);
-  document.getElementById('opt-yara').checked = Boolean(s.yara_enabled);
-  document.getElementById('opt-intel').checked = Boolean(s.threat_intel_enabled);
-  document.getElementById('hook-threshold').value = s.block_threshold || 'high';
+  currentSettings = {
+    trusted_packages: [],
+    excluded_paths: ['/proc', '/sys', '/dev', '/run'],
+    notifications_enabled: true,
+    ...s
+  };
+  document.getElementById('opt-auto-bg').checked = Boolean(currentSettings.auto_scan_background);
+  document.getElementById('opt-interval').value = String(currentSettings.auto_scan_interval_hours || 24);
+  document.getElementById('opt-notify').checked = Boolean(currentSettings.notifications_enabled);
+  document.getElementById('opt-auto-install').checked = Boolean(currentSettings.auto_scan_on_install);
+  document.getElementById('opt-typo').checked = Boolean(currentSettings.typosquatting_protection);
+  document.getElementById('opt-yara').checked = Boolean(currentSettings.yara_enabled);
+  document.getElementById('opt-intel').checked = Boolean(currentSettings.threat_intel_enabled);
+  document.getElementById('hook-threshold').value = currentSettings.block_threshold || 'high';
 
   const kpiAuto = document.getElementById('kpi-autoscan-val');
   const kpiAutoNote = document.getElementById('kpi-autoscan-note');
-  if (s.auto_scan_background) {
+  if (currentSettings.auto_scan_background) {
     kpiAuto.textContent = lang === 'tr' ? 'Açık' : 'Active';
     kpiAuto.style.color = 'var(--success)';
-    kpiAutoNote.textContent = lang === 'tr' ? `Her ${s.auto_scan_interval_hours} saatte bir` : `Every ${s.auto_scan_interval_hours}h`;
+    kpiAutoNote.textContent = lang === 'tr' ? `Her ${currentSettings.auto_scan_interval_hours} saatte bir` : `Every ${currentSettings.auto_scan_interval_hours}h`;
   } else {
     kpiAuto.textContent = lang === 'tr' ? 'Kapalı' : 'Off';
     kpiAuto.style.color = 'var(--muted)';
     kpiAutoNote.textContent = t('kpiAutoScanNote');
   }
+  renderWhitelistChips();
 }
 
-document.getElementById('save-settings-btn').addEventListener('click', async () => {
+async function persistCurrentSettings(showMessage = true) {
   if (!invoke) return;
   const updated = {
     ...currentSettings,
     auto_scan_background: document.getElementById('opt-auto-bg').checked,
     auto_scan_interval_hours: Number(document.getElementById('opt-interval').value),
+    notifications_enabled: document.getElementById('opt-notify').checked,
     auto_scan_on_install: document.getElementById('opt-auto-install').checked,
     typosquatting_protection: document.getElementById('opt-typo').checked,
     yara_enabled: document.getElementById('opt-yara').checked,
@@ -678,7 +736,77 @@ document.getElementById('save-settings-btn').addEventListener('click', async () 
     syncSettingsForm(updated);
     document.getElementById('autoscan-status-banner').textContent = autoStatus.message;
     await refreshHookPreview();
-    showToast(`✓ ${autoStatus.message}`);
+    if (lastScan) renderScanResult(lastScan);
+    if (showMessage) showToast(`✓ ${autoStatus.message}`);
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
+document.getElementById('save-settings-btn').addEventListener('click', () => persistCurrentSettings(true));
+
+document.getElementById('add-trusted-pkg-btn')?.addEventListener('click', () => {
+  const inp = document.getElementById('whitelist-pkg-input');
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!(currentSettings.trusted_packages || []).includes(val)) {
+    currentSettings.trusted_packages = [...(currentSettings.trusted_packages || []), val];
+    inp.value = '';
+    persistCurrentSettings(false);
+    showToast(`✓ '${val}' güvenilenlere eklendi.`);
+  }
+});
+
+document.getElementById('add-exclude-path-btn')?.addEventListener('click', () => {
+  const inp = document.getElementById('exclude-path-input');
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!(currentSettings.excluded_paths || []).includes(val)) {
+    currentSettings.excluded_paths = [...(currentSettings.excluded_paths || []), val];
+    inp.value = '';
+    persistCurrentSettings(false);
+    showToast(`✓ '${val}' taramadan hariç tutuldu.`);
+  }
+});
+
+document.getElementById('trust-pkg-btn')?.addEventListener('click', () => {
+  if (!lastScan?.report?.target) return;
+  const pkg = lastScan.report.target;
+  const list = currentSettings.trusted_packages || [];
+  if (list.some(p => p.toLowerCase() === pkg.toLowerCase())) {
+    currentSettings.trusted_packages = list.filter(p => p.toLowerCase() !== pkg.toLowerCase());
+    showToast(`'${pkg}' güvenilenlerden çıkarıldı.`);
+  } else {
+    currentSettings.trusted_packages = [...list, pkg];
+    showToast(`✓ '${pkg}' güvenilen uygulamalara eklendi.`);
+  }
+  persistCurrentSettings(false);
+});
+
+document.getElementById('test-notify-btn')?.addEventListener('click', async () => {
+  if (!invoke) return;
+  const ok = await invoke('test_notification_cmd');
+  showToast(ok ? '✓ Masaüstü bildirimi gönderildi.' : 'notify-send bulunamadı (libnotify gerekli).');
+});
+
+document.getElementById('pkexec-install-hook-btn')?.addEventListener('click', async () => {
+  if (!invoke) return;
+  const threshold = document.getElementById('hook-threshold').value;
+  try {
+    const msg = await invoke('install_hook_pkexec_cmd', { failOn: threshold });
+    showToast(`✓ ${msg}`);
+    await init();
+  } catch (err) {
+    showToast(`${err}`);
+  }
+});
+
+document.getElementById('pkexec-remove-hook-btn')?.addEventListener('click', async () => {
+  if (!invoke) return;
+  try {
+    const msg = await invoke('uninstall_hook_pkexec_cmd');
+    showToast(`✓ ${msg}`);
+    await init();
   } catch (err) {
     showToast(`${err}`);
   }

@@ -36,10 +36,14 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
         return 0;
     }
 
+    let settings = crate::settings::AppSettings::load();
     let search_dirs = crate::integration::stores::all_store_cache_dirs();
     let mut blocked = false;
 
     for pkg in &targets {
+        if settings.is_package_trusted(pkg) {
+            continue;
+        }
         if let Some(candidate) = find_cached_artifact(pkg, &search_dirs) {
             match scan_local_path(&candidate) {
                 Ok(report) => {
@@ -51,6 +55,16 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
                             pkg,
                             threshold.label(lang)
                         );
+                        if settings.notifications_enabled {
+                            crate::integration::notify::send_desktop_notification(
+                                "AurShield — Kurulum Engellendi",
+                                &format!(
+                                    "'{}' yüksek güvenlik riski ({}/100) nedeniyle durduruldu.",
+                                    pkg, report.score
+                                ),
+                                true,
+                            );
+                        }
                         blocked = true;
                     }
                 }
@@ -69,6 +83,58 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
         1
     } else {
         0
+    }
+}
+
+pub fn build_hook_content(fail_on: &str) -> String {
+    let level = match fail_on {
+        "low" | "medium" | "high" | "critical" => fail_on,
+        _ => "high",
+    };
+    format!(
+        "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n[Action]\nDescription = AurShield güvenlik kontrolü çalıştırılıyor...\nWhen = PreTransaction\nExec = /usr/local/bin/aurshield hook check --fail-on {level}\nAbortOnFail\nNeedsTargets\n"
+    )
+}
+
+/// Installs `/etc/pacman.d/hooks/00-aurshield.hook` graphically via Polkit (`pkexec`) so normal users need no terminal.
+pub fn install_hook_with_pkexec(fail_on: &str) -> Result<String, String> {
+    let content = build_hook_content(fail_on);
+    let tmp = tempfile::NamedTempFile::new()
+        .map_err(|e| format!("Geçici dosya oluşturulamadı: {e}"))?;
+    fs::write(tmp.path(), content).map_err(|e| format!("Hook dosyası yazılamadı: {e}"))?;
+
+    let status = std::process::Command::new("pkexec")
+        .args([
+            "install",
+            "-Dm644",
+            tmp.path().to_str().unwrap_or(""),
+            "/etc/pacman.d/hooks/00-aurshield.hook",
+        ])
+        .status()
+        .map_err(|e| {
+            format!(
+                "pkexec başlatılamadı ({e}). Terminalde çalıştırabilirsiniz: aurshield hook generate | sudo tee /etc/pacman.d/hooks/00-aurshield.hook"
+            )
+        })?;
+
+    if status.success() {
+        Ok("Pacman Kurulum Kalkanı başarıyla etkinleştirildi!".to_string())
+    } else {
+        Err("Yetkilendirme iptal edildi veya başarısız oldu.".to_string())
+    }
+}
+
+/// Removes `/etc/pacman.d/hooks/00-aurshield.hook` via Polkit (`pkexec`).
+pub fn uninstall_hook_with_pkexec() -> Result<String, String> {
+    let status = std::process::Command::new("pkexec")
+        .args(["rm", "-f", "/etc/pacman.d/hooks/00-aurshield.hook"])
+        .status()
+        .map_err(|e| format!("pkexec başlatılamadı: {e}"))?;
+
+    if status.success() {
+        Ok("Pacman Kurulum Kalkanı kaldırıldı.".to_string())
+    } else {
+        Err("Yetkilendirme iptal edildi veya başarısız oldu.".to_string())
     }
 }
 

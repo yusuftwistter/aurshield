@@ -391,6 +391,31 @@ fn get_scan_history_cmd() -> Vec<aurshield::analyzer::quarantine::ScanHistoryEnt
     aurshield::analyzer::quarantine::load_history()
 }
 
+#[tauri::command]
+async fn install_hook_pkexec_cmd(fail_on: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        aurshield::integration::hook::install_hook_with_pkexec(&fail_on)
+    })
+    .await
+    .map_err(|e| format!("Hook kurulum hatası: {e}"))?
+}
+
+#[tauri::command]
+async fn uninstall_hook_pkexec_cmd() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(aurshield::integration::hook::uninstall_hook_with_pkexec)
+        .await
+        .map_err(|e| format!("Hook kaldırma hatası: {e}"))?
+}
+
+#[tauri::command]
+fn test_notification_cmd() -> bool {
+    aurshield::integration::notify::send_desktop_notification(
+        "AurShield — Bildirim Testi",
+        "Masaüstü güvenlik bildirimleri sorunsuz çalışıyor.",
+        false,
+    )
+}
+
 fn read_distro_name() -> String {
     if let Ok(content) = fs::read_to_string("/etc/os-release") {
         for line in content.lines() {
@@ -433,7 +458,52 @@ fn build_simple_diff(old_text: &str, new_text: &str) -> Vec<DiffLineDto> {
 }
 
 fn main() {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    use tauri::Manager;
+
     tauri::Builder::default()
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "AurShield'i Aç", true, None::<&str>)?;
+            let quick_item = MenuItem::with_id(
+                app,
+                "quick_scan",
+                "Hızlı Virüs Taraması Başlat",
+                true,
+                None::<&str>,
+            )?;
+            let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quick_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("AurShield — Arch Linux & CachyOS Güvenlik Kalkanı")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quick_scan" => {
+                        std::thread::spawn(|| {
+                            let settings = aurshield::settings::AppSettings::load();
+                            let _ = aurshield::analyzer::system_scan::run_system_scan(
+                                aurshield::analyzer::system_scan::AvScanMode::Quick,
+                                &settings,
+                            );
+                        });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            let _ = tray.build(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_aur_package_cmd,
             scan_custom_text_cmd,
@@ -451,7 +521,10 @@ fn main() {
             quarantine_file_cmd,
             restore_quarantine_cmd,
             delete_quarantine_cmd,
-            get_scan_history_cmd
+            get_scan_history_cmd,
+            install_hook_pkexec_cmd,
+            uninstall_hook_pkexec_cmd,
+            test_notification_cmd
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");

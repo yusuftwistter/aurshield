@@ -312,6 +312,7 @@
             <div style="display:flex;flex-direction:column;gap:8px;min-width:190px;">
               <button id="launch-install-btn" type="button" class="btn btn-primary" disabled data-i18n="safeInstallBtn">Güvenle Kur</button>
               <button id="inspect-diff-btn" type="button" class="btn btn-sm" disabled data-i18n="checkLastChange">Son Güncelleme Farkına Bak</button>
+              <button id="trust-pkg-btn" type="button" class="btn btn-sm" disabled data-i18n="trustAppBtn">Bu Uygulamaya Güven</button>
             </div>
           </div>
 
@@ -513,10 +514,25 @@ prepare() {
 
           <div class="setting-row">
             <div>
-              <h3 class="setting-title" data-i18n="setAutoInstall">Otomatik Kurulum Kalkanı</h3>
-              <p class="setting-desc" data-i18n="setAutoInstallDesc">AUR paketleri kurulmadan önce zararlı kod ve yüksek riskli komutları engeller.</p>
+              <h3 class="setting-title" data-i18n="setNotify">Masaüstü Güvenlik Bildirimleri</h3>
+              <p class="setting-desc" data-i18n="setNotifyDesc">Arka plan taraması veya kurulum kalkanı tehdit yakaladığında anlık KDE/GNOME/Wayland bildirimi gösterir.</p>
             </div>
-            <input id="opt-auto-install" type="checkbox" class="toggle-pill" checked aria-label="Otomatik kurulum kalkanı" />
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button id="test-notify-btn" type="button" class="btn btn-sm" data-i18n="testNotifyBtn">Test Et</button>
+              <input id="opt-notify" type="checkbox" class="toggle-pill" checked aria-label="Masaüstü bildirimleri" />
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setAutoInstall">Otomatik Kurulum Kalkanı (Pacman Hook)</h3>
+              <p class="setting-desc" data-i18n="setAutoInstallDesc">Pamac, Octopi, Bauh, paru, yay ve CachyOS Package Installer kurulumlarını otomatik korur.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button id="pkexec-install-hook-btn" type="button" class="btn btn-primary btn-sm" data-i18n="pkexecInstallBtn">Tek Tıkla Kur</button>
+              <button id="pkexec-remove-hook-btn" type="button" class="btn btn-danger btn-sm" data-i18n="pkexecRemoveBtn">Kaldır</button>
+              <input id="opt-auto-install" type="checkbox" class="toggle-pill" checked aria-label="Otomatik kurulum kalkanı" />
+            </div>
           </div>
 
           <div class="setting-row">
@@ -568,6 +584,36 @@ prepare() {
               <div id="hook-install-cmd" class="code-box"></div>
             </div>
           </details>
+        </div>
+
+        <div style="height:16px"></div>
+
+        <!-- Whitelist & Exclusions Card -->
+        <div class="card" style="display:flex;flex-direction:column;gap:16px;">
+          <div>
+            <h3 style="margin:0;font-size:15px;" data-i18n="whitelistTitle">Güvenilen Uygulamalar &amp; Hariç Tutulan Klasörler</h3>
+            <p style="margin:4px 0 0;font-size:12.5px;color:var(--muted);" data-i18n="whitelistDesc">Kendi yazdığınız betikler veya güvendiğiniz uygulamalar yanlış alarm veriyorsa buradan istisna ekleyebilirsiniz.</p>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <label for="whitelist-pkg-input" style="font-size:12.5px;font-weight:600;" data-i18n="trustedPkgsLabel">Güvenilen Paketler</label>
+              <div style="display:flex;gap:8px;">
+                <input id="whitelist-pkg-input" class="field-input" type="text" placeholder="örn: custom-tool-git" />
+                <button id="add-trusted-pkg-btn" type="button" class="btn btn-sm" data-i18n="addBtn">Ekle</button>
+              </div>
+              <div id="trusted-pkgs-list" class="chip-row"></div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <label for="exclude-path-input" style="font-size:12.5px;font-weight:600;" data-i18n="excludedPathsLabel">Taramadan Hariç Tutulan Klasörler</label>
+              <div style="display:flex;gap:8px;">
+                <input id="exclude-path-input" class="field-input" type="text" placeholder="örn: /home/kullanici/projelerim" />
+                <button id="add-exclude-path-btn" type="button" class="btn btn-sm" data-i18n="addBtn">Ekle</button>
+              </div>
+              <div id="excluded-paths-list" class="chip-row"></div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

@@ -10,11 +10,13 @@ pub struct AppSettings {
     pub auto_scan_on_install: bool,
     pub auto_scan_background: bool,
     pub auto_scan_interval_hours: u32,
+    pub notifications_enabled: bool,
     pub typosquatting_protection: bool,
     pub yara_enabled: bool,
     pub threat_intel_enabled: bool,
     pub block_threshold: String, // "medium" | "high" | "critical"
     pub language: String,        // "tr" | "en"
+    pub trusted_packages: Vec<String>,
     pub excluded_paths: Vec<String>,
 }
 
@@ -24,11 +26,13 @@ impl Default for AppSettings {
             auto_scan_on_install: true,
             auto_scan_background: false,
             auto_scan_interval_hours: 24,
+            notifications_enabled: true,
             typosquatting_protection: true,
             yara_enabled: true,
             threat_intel_enabled: true,
             block_threshold: "high".to_string(),
             language: "tr".to_string(),
+            trusted_packages: Vec::new(),
             excluded_paths: vec![
                 "/proc".to_string(),
                 "/sys".to_string(),
@@ -36,6 +40,15 @@ impl Default for AppSettings {
                 "/run".to_string(),
             ],
         }
+    }
+}
+
+impl AppSettings {
+    pub fn is_package_trusted(&self, pkg: &str) -> bool {
+        let lower = pkg.trim().to_ascii_lowercase();
+        self.trusted_packages
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(&lower))
     }
 }
 

@@ -412,5 +412,21 @@ fn antivirus_scans_unsandboxed_appimage_binaries() {
     assert!(report.findings.iter().any(|x| x.rule_id == "AV005"));
 }
 
+#[test]
+fn trusted_packages_whitelist_and_hook_builder_work() {
+    use aurshield::integration::hook::build_hook_content;
+    use aurshield::settings::AppSettings;
+
+    let mut s = AppSettings::default();
+    s.trusted_packages.push("My-Custom-Tool".to_string());
+    assert!(s.is_package_trusted("my-custom-tool"));
+    assert!(!s.is_package_trusted("evil-pkg"));
+
+    let hook = build_hook_content("medium");
+    assert!(hook.contains("--fail-on medium"));
+    assert!(hook.contains("When = PreTransaction"));
+}
+
+
 
 

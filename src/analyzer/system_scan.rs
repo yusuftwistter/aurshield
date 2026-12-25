@@ -156,6 +156,16 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
         duration_ms,
     });
 
+    if threats_found > 0 && settings.notifications_enabled {
+        crate::integration::notify::send_desktop_notification(
+            "AurShield — Tehdit Tespit Edildi!",
+            &format!(
+                "{target_summary}: {threats_found} şüpheli öğe bulundu. Detaylar ve karantina için AurShield'i açın."
+            ),
+            true,
+        );
+    }
+
     SystemScanReport {
         mode: mode.label(),
         target_summary,
@@ -267,6 +277,9 @@ fn scan_installed_apps(state: &mut ScanState) {
                 for chunk in foreign_pkgs.chunks(50) {
                     if let Ok(infos) = client.fetch_multi_info(chunk) {
                         for info in infos {
+                            if state.settings.is_package_trusted(&info.name) {
+                                continue;
+                            }
                             let rep_findings = analyze_reputation(&info);
                             for mut f in rep_findings {
                                 if f.severity >= Severity::Medium {
