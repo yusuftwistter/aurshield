@@ -19,7 +19,7 @@
 
 ## AurShield Nedir?
 
-**Arch Linux** ve Arch tabanlı dağıtım kullanıcıları (**EndeavourOS, Manjaro, Garuda Linux, CachyOS, Artix, ArcoLinux, SteamOS** vb.) için en büyük güvenlik riski geleneksel Windows virüsleri değil; **AUR (Arch User Repository) ve 3. parti topluluk kaynakları üzerinden gelen tedarik zinciri (supply-chain) saldırılarıdır**: zararlı `PKGBUILD`/`.install` betikleri, gizlenmiş (`base64`/`curl | sh`) komutlar, ele geçirilmiş eski paket güncellemeleri, taklit isimler (*typosquatting*), doğrulanmamış `-bin` ikilileri, izole olmayan `.AppImage` dosyaları ve sistem başlangıcına yerleşen kalıcı arka kapılar.
+**Arch Linux** ve tüm Arch tabanlı (`pacman` / AUR) dağıtımlarda en büyük güvenlik riski geleneksel Windows virüsleri değil; **AUR (Arch User Repository) ve 3. parti topluluk kaynakları üzerinden gelen tedarik zinciri (supply-chain) saldırılarıdır**: zararlı `PKGBUILD`/`.install` betikleri, gizlenmiş (`base64`/`curl | sh`) komutlar, ele geçirilmiş eski paket güncellemeleri, taklit isimler (*typosquatting*), doğrulanmamış `-bin` ikilileri, izole olmayan `.AppImage` dosyaları ve sistem başlangıcına yerleşen kalıcı arka kapılar.
 
 **AurShield**, normal kullanıcıların her `PKGBUILD` satırını tek tek denetlemek zorunda kalmadan güvenle uygulama kurmasını ve sistemini taramasını sağlayan, **Rust + Tauri v2** tabanlı hızlı, tamamen çevrimdışı ön yüzlü bir **Arch Linux Antivirüs & AUR Güvenlik Kalkanıdır**.
 
@@ -67,17 +67,17 @@
 
 ## Desteklenen Dağıtımlar, Topluluk Mağazaları ve Kaynaklar
 
-AurShield; **saf Arch Linux** başta olmak üzere **EndeavourOS, Manjaro, Garuda, CachyOS, Artix, ArcoLinux ve SteamOS** dahil `pacman` kullanan tüm Arch tabanlı dağıtımlarda yerel olarak çalışır:
+AurShield; **saf Arch Linux** ve `pacman` / AUR kullanan **tüm Arch tabanlı Linux dağıtımlarında** yerel olarak çalışır:
 
 | Mağaza / Kaynak | Kapsam | Koruma Yöntemi |
 | :--- | :---: | :--- |
 | **`pacman` (Tüm Arch Dağıtımları)** | ✅ Tam | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` arşiv/ELF denetimi |
 | **`paru` & `yay`** | ✅ Tam | Güvenli CLI sarmalayıcı (`aurshield install/upgrade`) + önbellek + Pacman hook |
-| **Pamac** *(Manjaro / Arch)* | ✅ Tam | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
-| **Octopi** *(Garuda / Arch)* | ✅ Tam | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Pamac** | ✅ Tam | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** | ✅ Tam | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
 | **Bauh & Pacseek** | ✅ Tam | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
 | **Pikaur, Trizen, Aura** | ✅ Tam | Yardımcı algılama + derleme/önbellek klasörleri + Pacman hook |
-| **Dağıtım Araçları** *(EndeavourOS, Garuda, CachyOS PI)* | ✅ Tam | Resmi dağıtım depoları otomatik tanınır + Pacman hook koruması |
+| **Resmi Dağıtım Depoları & Yardımcıları** | ✅ Tam | Resmi dağıtım depoları otomatik tanınır + Pacman hook koruması |
 | **Chaotic-AUR & 3. Parti Depolar** | ✅ Tam | `/etc/pacman.conf` denetimi (`SigLevel = Never` uyarısı) + `.pkg.tar.zst` arşiv taraması |
 | **AppImage (`.AppImage`)** | ✅ Tam | İzole olmayan AppImage dosyaları için ELF + YARA + imza taraması (`~/Applications`, `~/Downloads`, vb.) |
 
@@ -142,15 +142,25 @@ flowchart LR
 
 ## Kurulum (Arch Linux ve Tüm Arch Tabanlı Dağıtımlar)
 
-### Yöntem 1: Hazır Sürümü İndir ve Kur (Önerilen — Derleme Gerekmez)
-[GitHub Releases](https://github.com/yusuftwistter/aurshield/releases) sayfasından son sürümü (`aurshield-0.1.0-x86_64-linux.tar.gz`) indirin:
+### Yöntem 1: Hazır Sürümü İndir (Önerilen — Derleme Gerekmez)
+[GitHub Releases](https://github.com/yusuftwistter/aurshield/releases) sayfasından dilediğiniz biçimi indirin:
 
-```bash
-tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
-cd aurshield-0.1.0-x86_64-linux
-sudo ./install.sh --with-hook
-```
-> **Not:** Masaüstü arayüzü için Arch Linux'ta yalnızca standart `gtk3` ve `webkit2gtk-4.1` kütüphaneleri gerekir (`sudo pacman -S --needed gtk3 webkit2gtk-4.1`). Sunucu/terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.0-x86_64-linux.tar.gz` paketini indirebilirsiniz.
+* **Taşınabilir AppImage (Kurulumsuz Çalıştır):**
+  ```bash
+  chmod +x AurShield-0.1.0-x86_64.AppImage
+  ./AurShield-0.1.0-x86_64.AppImage
+  ```
+* **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
+  ```bash
+  sudo pacman -U aurshield-git-*.pkg.tar.zst aurshield-gui-git-*.pkg.tar.zst
+  ```
+* **Hazır Arşiv (`.tar.gz` + `install.sh`):**
+  ```bash
+  tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
+  cd aurshield-0.1.0-x86_64-linux
+  sudo ./install.sh --with-hook
+  ```
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.0-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: Hazır Split AUR `PKGBUILD` ile (`aurshield-git` & `aurshield-gui-git`)
 ```bash

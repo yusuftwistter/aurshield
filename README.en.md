@@ -19,7 +19,7 @@
 
 ## Why AurShield?
 
-On **Arch Linux** and Arch-based distributions (**EndeavourOS, Manjaro, Garuda Linux, CachyOS, Artix, ArcoLinux, SteamOS**, etc.), the primary real-world threat is not traditional Windows executables — it is **AUR and third-party supply-chain attacks**: malicious `PKGBUILD` and `.install` scripts, obfuscated `base64`/`curl | sh` payloads, hijacked package updates that swap download domains, lookalike typosquatting packages, unverified `-bin` archives, unsandboxed `.AppImage` files, and Linux persistence backdoors.
+On **Arch Linux** and all Arch-based (`pacman` / AUR) distributions, the primary real-world threat is not traditional Windows executables — it is **AUR and third-party supply-chain attacks**: malicious `PKGBUILD` and `.install` scripts, obfuscated `base64`/`curl | sh` payloads, hijacked package updates that swap download domains, lookalike typosquatting packages, unverified `-bin` archives, unsandboxed `.AppImage` files, and Linux persistence backdoors.
 
 **AurShield** is a fast **Rust + Tauri v2** antivirus and AUR security shield with a 100% offline frontend, designed for the entire Arch Linux ecosystem so everyday users don't have to audit raw shell scripts before installing or updating apps.
 
@@ -67,17 +67,17 @@ On **Arch Linux** and Arch-based distributions (**EndeavourOS, Manjaro, Garuda L
 
 ## Supported Distros, Community App Stores & Sources
 
-AurShield runs natively on **vanilla Arch Linux** as well as **EndeavourOS, Manjaro, Garuda, CachyOS, Artix, ArcoLinux, and SteamOS** — any `pacman`-based Arch derivative:
+AurShield runs natively on **vanilla Arch Linux** and **every `pacman`/AUR-based Arch derivative**:
 
 | App Store / Source | Coverage | Protection Mechanism |
 | :--- | :---: | :--- |
 | **`pacman` (All Arch Distros)** | ✅ Full | Pacman `PreTransaction` hook + `/var/cache/pacman/pkg` archive/ELF audit |
 | **`paru` & `yay`** | ✅ Full | Safe CLI wrapper (`aurshield install/upgrade`) + cache scan + Pacman hook |
-| **Pamac** *(Manjaro / Arch)* | ✅ Full | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
-| **Octopi** *(Garuda / Arch)* | ✅ Full | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
+| **Pamac** | ✅ Full | `/var/tmp/pamac-build-*`, `~/.cache/pamac` + Pacman hook |
+| **Octopi** | ✅ Full | `~/.cache/octopi`, `/tmp/octopi-*`, `/tmp/yaourt-tmp-*` + Pacman hook |
 | **Bauh & Pacseek** | ✅ Full | `~/.cache/bauh`, `/tmp/bauh-*` + Pacman hook |
 | **Pikaur, Trizen, Aura** | ✅ Full | Helper detection + build/cache directories + Pacman hook |
-| **Distro Helpers** *(EndeavourOS, Garuda, CachyOS PI)* | ✅ Full | Official distro repos recognized automatically + Pacman hook protection |
+| **Official Distro Repos & Helpers** | ✅ Full | Official Arch & derivative repos recognized automatically + Pacman hook protection |
 | **Chaotic-AUR & 3rd-Party Repos** | ✅ Full | `/etc/pacman.conf` audit (`SigLevel = Never` warning) + `.pkg.tar.zst` inspection |
 | **AppImage (`.AppImage`)** | ✅ Full | Unsandboxed AppImage ELF + YARA + signature scanning (`~/Applications`, `~/Downloads`, etc.) |
 
@@ -143,14 +143,24 @@ flowchart LR
 ## Installation (Arch Linux & Arch-Based Distros)
 
 ### Option 1: Download Prebuilt Release (Recommended — No Compilation Needed)
-Download the latest release (`aurshield-0.1.0-x86_64-linux.tar.gz`) from [GitHub Releases](https://github.com/yusuftwistter/aurshield/releases):
+Choose your preferred format from [GitHub Releases](https://github.com/yusuftwistter/aurshield/releases):
 
-```bash
-tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
-cd aurshield-0.1.0-x86_64-linux
-sudo ./install.sh --with-hook
-```
-> **Note:** The desktop GUI only requires standard `gtk3` and `webkit2gtk-4.1` (`sudo pacman -S --needed gtk3 webkit2gtk-4.1`). For headless/server installs, download the zero-dependency `aurshield-cli-0.1.0-x86_64-linux.tar.gz` bundle.
+* **Portable AppImage (Run Directly Without Installing):**
+  ```bash
+  chmod +x AurShield-0.1.0-x86_64.AppImage
+  ./AurShield-0.1.0-x86_64.AppImage
+  ```
+* **Native Arch Linux Package (`.pkg.tar.zst`):**
+  ```bash
+  sudo pacman -U aurshield-git-*.pkg.tar.zst aurshield-gui-git-*.pkg.tar.zst
+  ```
+* **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
+  ```bash
+  tar -xzf aurshield-0.1.0-x86_64-linux.tar.gz
+  cd aurshield-0.1.0-x86_64-linux
+  sudo ./install.sh --with-hook
+  ```
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.1.0-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: Split AUR `PKGBUILD` (`aurshield-git` & `aurshield-gui-git`)
 ```bash

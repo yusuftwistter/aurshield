@@ -70,7 +70,30 @@ jobs:
           cp LICENSE README.md README.en.md "$STAGE_CLI/"
           tar -C dist -czf "dist/aurshield-cli-${VERSION}-x86_64-linux.tar.gz" "aurshield-cli-${VERSION}-x86_64-linux"
 
-          # 3. Arch PKGBUILD recipe
+          # 3. Portable AppImage (AurShield-${VERSION}-x86_64.AppImage)
+          APPDIR="dist/AurShield.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/aurshield/rules"
+          cp target/release/aurshield target/release/aurshield-gui "$APPDIR/usr/bin/"
+          cp hooks/00-aurshield.hook "$APPDIR/usr/share/aurshield/00-aurshield.hook"
+          cp rules/arch_linux_threats.yar "$APPDIR/usr/share/aurshield/rules/arch_linux_threats.yar"
+          cp gui/src-tauri/icons/icon.png "$APPDIR/aurshield.png"
+          cp gui/src-tauri/icons/icon.png "$APPDIR/.DirIcon"
+          sed 's|Exec=.*|Exec=aurshield-gui|' packaging/aurshield.desktop > "$APPDIR/aurshield.desktop"
+          cat <<'APPRUN' > "$APPDIR/AppRun"
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          export PATH="${HERE}/usr/bin:${PATH}"
+          exec "${HERE}/usr/bin/aurshield-gui" "$@"
+          APPRUN
+          chmod +x "$APPDIR/AppRun"
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool.AppImage
+          ARCH=x86_64 /tmp/appimagetool.AppImage --appimage-extract-and-run \
+            "$APPDIR" "dist/AurShield-${VERSION}-x86_64.AppImage"
+          chmod +x "dist/AurShield-${VERSION}-x86_64.AppImage"
+
+          # 4. Arch PKGBUILD recipe
           cp packaging/aur/PKGBUILD dist/PKGBUILD
 
       - uses: actions/upload-artifact@v4
@@ -78,6 +101,7 @@ jobs:
           name: release-tarballs
           path: |
             dist/*.tar.gz
+            dist/*.AppImage
             dist/PKGBUILD
 
   build-arch-pkg:
