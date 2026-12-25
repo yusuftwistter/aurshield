@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = AurShield güvenlik kontrolü çalıştırılıyor...
+When = PreTransaction
+Exec = /usr/local/bin/aurshield hook check --fail-on high
+AbortOnFail
+NeedsTargets

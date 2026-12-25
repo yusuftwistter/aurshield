@@ -1,0 +1,29 @@
+[workspace]
+members = [".", "gui/src-tauri"]
+resolver = "2"
+
+[package]
+name = "aurshield"
+version = "0.1.0"
+edition = "2021"
+description = "Arch Linux ve CachyOS için AUR & paket güvenlik tarayıcısı"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+colored = "2.1"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3.14"
+thiserror = "2.0"
+zstd = "0.13"
+
+[dev-dependencies]
+assert_cmd = "2.0"
+predicates = "3.1"

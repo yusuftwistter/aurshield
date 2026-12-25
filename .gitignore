@@ -1,0 +1,7 @@
+/target/
+gui/src-tauri/target/
+gui/src-tauri/gen/
+**/*.rs.bk
+*.pkg.tar.*
+*.log
+.DS_Store

@@ -1,0 +1,69 @@
+# Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
+pkgbase=aurshield-git
+pkgname=('aurshield-git' 'aurshield-gui-git')
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Arch Linux & CachyOS AUR security scanner, supply-chain analyzer, and pacman hook"
+arch=('x86_64' 'aarch64')
+url="https://github.com/yusuftwistter/aurshield"
+license=('MIT')
+makedepends=('cargo' 'git' 'gtk3' 'webkit2gtk-4.1' 'librsvg' 'pkgconf')
+source=("git+https://github.com/yusuftwistter/aurshield.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/aurshield"
+  printf "0.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$srcdir/aurshield"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$srcdir/aurshield"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "$srcdir/aurshield"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package_aurshield-git() {
+  pkgdesc="Arch Linux & CachyOS AUR security scanner CLI & pacman ALPM hook"
+  depends=('gcc-libs' 'git')
+  optdepends=(
+    'paru: CachyOS/Arch AUR helper integration'
+    'yay: Arch AUR helper integration'
+  )
+  provides=('aurshield')
+  conflicts=('aurshield')
+
+  cd "$srcdir/aurshield"
+  install -Dm755 "target/release/aurshield" "$pkgdir/usr/bin/aurshield"
+  install -Dm644 "hooks/00-aurshield.hook" "$pkgdir/usr/share/aurshield/00-aurshield.hook"
+  install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "README.en.md" "$pkgdir/usr/share/doc/$pkgname/README.en.md"
+}
+
+package_aurshield-gui-git() {
+  pkgdesc="AurShield Tauri v2 desktop security interface for Arch Linux & CachyOS"
+  depends=('aurshield-git' 'gtk3' 'webkit2gtk-4.1' 'librsvg')
+  provides=('aurshield-gui')
+  conflicts=('aurshield-gui')
+
+  cd "$srcdir/aurshield"
+  install -Dm755 "target/release/aurshield-gui" "$pkgdir/usr/bin/aurshield-gui"
+  sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/aurshield.desktop"
+  install -Dm644 "gui/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aurshield.png"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

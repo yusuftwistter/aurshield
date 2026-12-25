@@ -1,0 +1,356 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use aurshield::analyzer::{diff, pkgbuild, reputation, scan_local_path};
+use aurshield::aur::client::AurClient;
+use aurshield::integration::wrapper::detect_aur_helper;
+use aurshield::model::{ScanReport, ScanTargetKind};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Debug, Serialize)]
+struct GuiScanResponse {
+    report: ScanReport,
+    files: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DiffLineDto {
+    kind: String, // "ctx" | "add" | "del"
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct GuiDiffResponse {
+    report: ScanReport,
+    old_commit: String,
+    new_commit: String,
+    diff_lines: Vec<DiffLineDto>,
+}
+
+#[derive(Debug, Serialize)]
+struct PendingUpdateDto {
+    name: String,
+    from_version: String,
+    to_version: String,
+    report: Option<ScanReport>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SystemStatusDto {
+    distro: String,
+    detected_helper: Option<String>,
+    hook_installed: bool,
+    hook_path: String,
+}
+
+#[tauri::command]
+async fn scan_aur_package_cmd(package: String) -> Result<GuiScanResponse, String> {
+    let pkg = package.trim().to_string();
+    if pkg.is_empty() {
+        return Err("Lütfen bir paket adı veya yerel dosya yolu girin.".to_string());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let local_path = Path::new(&pkg);
+        if local_path.exists() {
+            let report = scan_local_path(local_path).map_err(|e| e.to_string())?;
+            let mut files = BTreeMap::new();
+            if local_path.is_file() {
+                if let Ok(content) = fs::read_to_string(local_path) {
+                    let fname = local_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("PKGBUILD")
+                        .to_string();
+                    files.insert(fname, content);
+                }
+            }
+            return Ok(GuiScanResponse { report, files });
+        }
+
+        let client = AurClient::new().map_err(|e| e.to_string())?;
+        let fetched = client.fetch_package_files(&pkg).map_err(|e| e.to_string())?;
+        let scanned_files: Vec<String> = fetched.files.keys().cloned().collect();
+        let (_parsed, mut findings) = pkgbuild::analyze_package_files(&fetched.files);
+        findings.extend(reputation::analyze_reputation(&fetched.info));
+
+        let report = ScanReport::from_findings(
+            fetched.info.name.clone(),
+            ScanTargetKind::AurPackage,
+            Some(fetched.info),
+            scanned_files,
+            findings,
+        );
+
+        Ok(GuiScanResponse {
+            report,
+            files: fetched.files,
+        })
+    })
+    .await
+    .map_err(|e| format!("Tarama görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_custom_text_cmd(filename: String, content: String) -> Result<ScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut files = BTreeMap::new();
+        let fname = if filename.trim().is_empty() {
+            "PKGBUILD".to_string()
+        } else {
+            filename.trim().to_string()
+        };
+        files.insert(fname.clone(), content);
+
+        let (_parsed, findings) = pkgbuild::analyze_package_files(&files);
+        Ok(ScanReport::from_findings(
+            fname.clone(),
+            ScanTargetKind::LocalPkgbuild,
+            None,
+            vec![fname],
+            findings,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Analiz görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+async fn scan_aur_diff_cmd(package: String) -> Result<GuiDiffResponse, String> {
+    let pkg = package.trim().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = AurClient::new().map_err(|e| e.to_string())?;
+        let history = client.fetch_recent_diff(&pkg).map_err(|e| e.to_string())?;
+        let scanned_files: Vec<String> = history.new_files.keys().cloned().collect();
+        let findings = diff::analyze_update_diff(&history.old_files, &history.new_files);
+
+        let old_short = history.old_commit.chars().take(7).collect::<String>();
+        let new_short = history.new_commit.chars().take(7).collect::<String>();
+
+        let report = ScanReport::from_findings(
+            format!("{} ({old_short}..{new_short})", history.info.name),
+            ScanTargetKind::UpdateDiff,
+            Some(history.info),
+            scanned_files,
+            findings,
+        );
+
+        let diff_lines = build_simple_diff(
+            history.old_files.get("PKGBUILD").map(String::as_str).unwrap_or(""),
+            history.new_files.get("PKGBUILD").map(String::as_str).unwrap_or(""),
+        );
+
+        Ok(GuiDiffResponse {
+            report,
+            old_commit: old_short,
+            new_commit: new_short,
+            diff_lines,
+        })
+    })
+    .await
+    .map_err(|e| format!("Diff görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+async fn list_pending_updates_cmd(helper: Option<String>) -> Result<Vec<PendingUpdateDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let helper_bin = detect_aur_helper(helper.as_deref()).map_err(|e| e.to_string())?;
+        let output = Command::new(&helper_bin)
+            .args(["-Qua"])
+            .output()
+            .map_err(|e| format!("{helper_bin} -Qua çalıştırılamadı: {e}"))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let client = AurClient::new().map_err(|e| e.to_string())?;
+        let mut results = Vec::new();
+
+        for line in stdout.lines() {
+            // Typical format: "yay-bin 13.1.0-1 -> 13.1.1-1"
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let name = parts[0].to_string();
+            let from_version = parts[1].to_string();
+            let to_version = parts[3].to_string();
+
+            match aurshield::analyzer::scan_aur_package(&client, &name) {
+                Ok(report) => results.push(PendingUpdateDto {
+                    name,
+                    from_version,
+                    to_version,
+                    report: Some(report),
+                    error: None,
+                }),
+                Err(e) => results.push(PendingUpdateDto {
+                    name,
+                    from_version,
+                    to_version,
+                    report: None,
+                    error: Some(e.to_string()),
+                }),
+            }
+        }
+
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("Güncelleme listesi alınamadı: {e}"))?
+}
+
+#[tauri::command]
+fn get_system_status_cmd() -> SystemStatusDto {
+    let distro = read_distro_name();
+    let detected_helper = detect_aur_helper(None).ok();
+    let hook_path = "/etc/pacman.d/hooks/00-aurshield.hook".to_string();
+    let hook_installed = Path::new(&hook_path).exists();
+
+    SystemStatusDto {
+        distro,
+        detected_helper,
+        hook_installed,
+        hook_path,
+    }
+}
+
+#[tauri::command]
+fn generate_hook_cmd(fail_on: String) -> String {
+    let level = match fail_on.as_str() {
+        "low" | "medium" | "high" | "critical" => fail_on.as_str(),
+        _ => "high",
+    };
+    format!(
+        "[Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n[Action]\nDescription = AurShield güvenlik kontrolü çalıştırılıyor...\nWhen = PreTransaction\nExec = /usr/local/bin/aurshield hook check --fail-on {level}\nAbortOnFail\nNeedsTargets\n"
+    )
+}
+
+#[tauri::command]
+async fn check_file_hash_cmd(
+    file_path: String,
+) -> Result<aurshield::analyzer::threat_intel::ThreatIntelSummary, String> {
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Dosya yolu boş olamaz.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&trimmed);
+        let hash = aurshield::analyzer::threat_intel::sha256_file(path)
+            .map_err(|e| format!("Dosya okunamadı: {e}"))?;
+        Ok(aurshield::analyzer::threat_intel::lookup_hash_reputation(
+            &trimmed, &hash,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Hash kontrol görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+fn launch_safe_install_cmd(package: String, helper: Option<String>) -> Result<String, String> {
+    let pkg = package.trim();
+    if pkg.is_empty()
+        || !pkg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '@'))
+    {
+        return Err("Geçersiz paket adı karakteri tespit edildi.".to_string());
+    }
+
+    let helper_bin = detect_aur_helper(helper.as_deref()).unwrap_or_else(|_| "paru".to_string());
+    let cmd_str = format!(
+        "aurshield install --helper {helper_bin} {pkg} || {helper_bin} -S {pkg}; echo ''; read -p 'Kapatmak için Enter...' _"
+    );
+
+    // Try common Arch / CachyOS desktop terminal emulators in priority order
+    let terminals: &[(&str, &[&str])] = &[
+        ("konsole", &["-e", "bash", "-lc"]),
+        ("alacritty", &["-e", "bash", "-lc"]),
+        ("kitty", &["bash", "-lc"]),
+        ("ghostty", &["-e", "bash", "-lc"]),
+        ("wezterm", &["start", "--", "bash", "-lc"]),
+        ("foot", &["bash", "-lc"]),
+        ("gnome-terminal", &["--", "bash", "-lc"]),
+        ("xfce4-terminal", &["-x", "bash", "-lc"]),
+        ("xterm", &["-e", "bash", "-lc"]),
+    ];
+
+    for (term, prefix) in terminals {
+        let exists = Command::new("which")
+            .arg(term)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if exists {
+            Command::new(term)
+                .args(*prefix)
+                .arg(&cmd_str)
+                .spawn()
+                .map_err(|e| format!("{term} başlatılamadı: {e}"))?;
+            return Ok(format!("{term} içinde '{pkg}' kurulumu başlatıldı."));
+        }
+    }
+
+    Err(format!(
+        "Masaüstü terminal emülatörü bulunamadı. Terminalde şu komutu çalıştırın: aurshield install {pkg}"
+    ))
+}
+
+fn read_distro_name() -> String {
+    if let Ok(content) = fs::read_to_string("/etc/os-release") {
+        for line in content.lines() {
+            if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+                return val.trim_matches('"').to_string();
+            }
+        }
+    }
+    "Arch Linux / CachyOS".to_string()
+}
+
+fn build_simple_diff(old_text: &str, new_text: &str) -> Vec<DiffLineDto> {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let mut out = Vec::new();
+
+    for line in &old_lines {
+        if !new_lines.contains(line) {
+            out.push(DiffLineDto {
+                kind: "del".to_string(),
+                text: format!("-{line}"),
+            });
+        }
+    }
+    for line in &new_lines {
+        if !old_lines.contains(line) {
+            out.push(DiffLineDto {
+                kind: "add".to_string(),
+                text: format!("+{line}"),
+            });
+        }
+    }
+    if out.is_empty() {
+        out.push(DiffLineDto {
+            kind: "ctx".to_string(),
+            text: " PKGBUILD dosyasında satır farkı bulunamadı.".to_string(),
+        });
+    }
+    out
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            scan_aur_package_cmd,
+            scan_custom_text_cmd,
+            scan_aur_diff_cmd,
+            list_pending_updates_cmd,
+            get_system_status_cmd,
+            generate_hook_cmd,
+            check_file_hash_cmd,
+            launch_safe_install_cmd
+        ])
+        .run(tauri::generate_context!())
+        .expect("AurShield masaüstü uygulaması başlatılamadı");
+}
