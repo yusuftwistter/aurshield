@@ -213,7 +213,7 @@ function renderScanResult(data) {
   const circumference = 2 * Math.PI * 50;
   const arc = document.getElementById('risk-arc');
   arc.style.strokeDashoffset = (circumference * (1 - report.score / 100)).toFixed(2);
-  arc.setAttribute('stroke', vm.stroke);
+  arc.style.stroke = vm.stroke;
 
   document.getElementById('risk-score').textContent = report.score;
   const pill = document.getElementById('verdict-pill');
@@ -236,7 +236,16 @@ function renderScanResult(data) {
   document.getElementById('inspect-source-btn').disabled = Object.keys(data.files || {}).length === 0;
   document.getElementById('inspect-diff-btn').disabled = !report.aur_info;
   document.getElementById('copy-install-btn').disabled = false;
-  document.getElementById('launch-install-btn').disabled = !report.aur_info;
+
+  const launchBtn = document.getElementById('launch-install-btn');
+  launchBtn.disabled = !report.aur_info;
+  if (report.verdict === 'critical' || report.verdict === 'high') {
+    launchBtn.className = 'btn btn-sm tint-error';
+    launchBtn.textContent = lang === 'tr' ? 'Riskli — Kurulum Engellendi' : 'Risky — Install Blocked';
+  } else {
+    launchBtn.className = 'btn btn-primary btn-sm';
+    launchBtn.textContent = t('installTerminal');
+  }
 
   document.getElementById('findings-count').textContent = report.findings.length;
   renderFindingsInto(document.getElementById('findings-list'), report.findings);
