@@ -358,10 +358,15 @@ where
             target_summary.clone()
         },
         items_scanned: state.files_scanned + state.apps_checked,
+        files_scanned: state.files_scanned,
+        apps_checked: state.apps_checked,
         threats_found,
         score,
         verdict,
         duration_ms,
+        cancelled,
+        scanned_locations: state.locations.clone(),
+        findings: state.findings.iter().take(200).cloned().collect(),
     });
 
     if threats_found > 0 && settings.notifications_enabled {

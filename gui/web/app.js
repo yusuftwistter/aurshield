@@ -117,6 +117,18 @@ const I18N = {
     histTarget: 'Tarama Türü / Hedef',
     histScanned: 'Taranan',
     histResult: 'Sonuç',
+    histActions: 'İşlemler',
+    clearHistoryBtn: 'Tüm Geçmişi Temizle',
+    detailsBtn: 'Detaylar',
+    deleteHistoryBtn: 'Sil',
+    closeBtn: 'Kapat',
+    historyDetailTitle: 'Tarama Detayları',
+    scannedLocationsLabel: 'Taranan Konumlar',
+    historyFindingsTitle: 'Tespit Edilen Bulgular & Tehditler',
+    deleteThisRecordBtn: 'Bu Kaydı Sil',
+    clearHistoryConfirmTitle: 'Tüm Tarama Geçmişi Temizlensin mi?',
+    clearHistoryConfirmBody: 'Kayıtlı tüm tarama geçmişi ve rapor kayıtları kalıcı olarak silinecektir. Karantinadaki dosyalarınız bundan etkilenmez.',
+    confirmClearHistoryBtn: 'Tüm Geçmişi Temizle',
     historyEmpty: 'Henüz kayıtlı tarama yok.',
     hashCheckTitle: 'Dosya Virüs & İtibar Sorgusu (MalwareBazaar / VirusTotal)',
     hashCheckDesc: 'Dosya internete yüklenmez — yalnızca dijital parmak izi (SHA-256) kontrol edilir.',
@@ -277,6 +289,18 @@ const I18N = {
     histTarget: 'Scan Type / Target',
     histScanned: 'Scanned',
     histResult: 'Result',
+    histActions: 'Actions',
+    clearHistoryBtn: 'Clear All History',
+    detailsBtn: 'Details',
+    deleteHistoryBtn: 'Delete',
+    closeBtn: 'Close',
+    historyDetailTitle: 'Scan Details',
+    scannedLocationsLabel: 'Scanned Locations',
+    historyFindingsTitle: 'Detected Findings & Threats',
+    deleteThisRecordBtn: 'Delete This Record',
+    clearHistoryConfirmTitle: 'Clear All Scan History?',
+    clearHistoryConfirmBody: 'All saved scan history entries and reports will be permanently removed. Your quarantined files will not be affected.',
+    confirmClearHistoryBtn: 'Clear All History',
     historyEmpty: 'No recorded scans yet.',
     hashCheckTitle: 'File Reputation Lookup (MalwareBazaar / VirusTotal)',
     hashCheckDesc: 'Files are never uploaded — only their SHA-256 fingerprint is checked.',
@@ -903,26 +927,232 @@ async function refreshVaultAndHistory() {
       });
     }
 
+    cachedHistoryEntries = hList;
+    const countBadge = document.getElementById('history-count-badge');
+    const clearBtn = document.getElementById('clear-history-btn');
+    if (countBadge) {
+      countBadge.textContent = lang === 'tr' ? `${hList.length} kayıt` : `${hList.length} records`;
+      countBadge.classList.toggle('hidden', hList.length === 0);
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', hList.length === 0);
+    }
+
     const hBody = document.getElementById('history-tbody');
     if (hList.length === 0) {
-      hBody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">${t('historyEmpty')}</td></tr>`;
+      hBody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">${t('historyEmpty')}</td></tr>`;
     } else {
-      hBody.innerHTML = hList.slice(0, 15).map(h => {
+      hBody.innerHTML = hList.slice(0, 50).map(h => {
         const clean = h.threats_found === 0;
+        const badgeCls = clean ? (h.cancelled ? 'badge-warn' : 'badge-safe') : 'badge-danger';
+        const badgeTxt = clean
+          ? (h.cancelled ? (lang === 'tr' ? 'Durduruldu' : 'Stopped') : (lang === 'tr' ? 'Temiz' : 'Clean'))
+          : `${h.threats_found} ${lang === 'tr' ? 'Tehdit' : 'Threats'}`;
         return `
-          <tr>
+          <tr class="history-row-clickable" data-hist-id="${escapeHtml(h.id)}">
             <td style="font-family:var(--font-mono);font-size:12px;color:var(--muted);">${escapeHtml(h.timestamp)}</td>
             <th scope="row">${escapeHtml(h.target)}</th>
-            <td>${h.items_scanned}</td>
-            <td><span class="badge ${clean ? 'badge-safe' : 'badge-danger'}">${clean ? (lang === 'tr' ? 'Temiz' : 'Clean') : `${h.threats_found} ${lang === 'tr' ? 'Tehdit' : 'Threats'}`}</span></td>
+            <td>${Number(h.items_scanned || 0).toLocaleString()}</td>
+            <td><span class="badge ${badgeCls}">${badgeTxt}</span></td>
+            <td>
+              <div class="history-actions">
+                <button type="button" class="btn btn-sm h-detail-btn" data-id="${escapeHtml(h.id)}">${t('detailsBtn')}</button>
+                <button type="button" class="btn btn-danger btn-sm h-delete-btn" data-id="${escapeHtml(h.id)}" aria-label="${t('deleteHistoryBtn')}">${t('deleteHistoryBtn')}</button>
+              </div>
+            </td>
           </tr>
         `;
       }).join('');
+
+      hBody.querySelectorAll('.h-detail-btn').forEach(b => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const entry = cachedHistoryEntries.find(x => x.id === b.dataset.id);
+          if (entry) openHistoryDetailModal(entry);
+        });
+      });
+
+      hBody.querySelectorAll('.h-delete-btn').forEach(b => {
+        b.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await deleteSingleHistoryEntry(b.dataset.id);
+        });
+      });
+
+      hBody.querySelectorAll('tr.history-row-clickable').forEach(row => {
+        row.addEventListener('click', () => {
+          const entry = cachedHistoryEntries.find(x => x.id === row.dataset.histId);
+          if (entry) openHistoryDetailModal(entry);
+        });
+      });
     }
   } catch (err) {
     showToast(`${err}`);
   }
 }
+
+let cachedHistoryEntries = [];
+let activeHistoryDetailEntry = null;
+
+async function deleteSingleHistoryEntry(id) {
+  if (!invoke || !id) return;
+  try {
+    await invoke('delete_scan_history_entry_cmd', { id });
+    showToast(lang === 'tr' ? '✓ Tarama geçmişi kaydı silindi.' : '✓ Scan history entry deleted.');
+    const dlg = document.getElementById('history-detail-dialog');
+    if (dlg?.open && activeHistoryDetailEntry?.id === id) {
+      dlg.close();
+      activeHistoryDetailEntry = null;
+    }
+    await refreshVaultAndHistory();
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
+function openHistoryDetailModal(entry) {
+  activeHistoryDetailEntry = entry;
+  const tr = lang === 'tr';
+  const dlg = document.getElementById('history-detail-dialog');
+  if (!dlg) return;
+
+  const clean = entry.threats_found === 0;
+  const pill = document.getElementById('history-detail-pill');
+  if (pill) {
+    pill.className = `badge ${clean ? (entry.cancelled ? 'badge-warn' : 'badge-safe') : 'badge-danger'}`;
+    pill.textContent = clean
+      ? (entry.cancelled ? (tr ? 'DURDURULDU' : 'STOPPED') : (tr ? 'TEMİZ' : 'CLEAN'))
+      : (tr ? `${entry.threats_found} TEHDİT` : `${entry.threats_found} THREAT(S)`);
+  }
+
+  const timeEl = document.getElementById('history-detail-time');
+  if (timeEl) timeEl.textContent = `${entry.timestamp} · ${entry.mode}`;
+
+  const titleEl = document.getElementById('history-detail-title');
+  if (titleEl) titleEl.textContent = entry.target || t('historyDetailTitle');
+
+  const durStr = entry.duration_ms >= 1000
+    ? `${(entry.duration_ms / 1000).toFixed(1)} ${tr ? 'sn' : 's'}`
+    : `${entry.duration_ms} ms`;
+
+  const scannedDetail = (entry.files_scanned || entry.apps_checked)
+    ? `${Number(entry.files_scanned || 0).toLocaleString()} / ${Number(entry.apps_checked || 0).toLocaleString()}`
+    : Number(entry.items_scanned || 0).toLocaleString();
+  const scannedLabel = (entry.files_scanned || entry.apps_checked)
+    ? (tr ? 'Dosya / Uygulama' : 'Files / Apps')
+    : (tr ? 'Taranan Öğe' : 'Items Scanned');
+
+  const metaBox = document.getElementById('history-detail-meta');
+  if (metaBox) {
+    metaBox.innerHTML = `
+      <div class="history-meta-tile">
+        <span class="history-meta-label">${tr ? 'Risk Skoru' : 'Risk Score'}</span>
+        <span class="history-meta-val" style="color:${entry.score >= 50 ? 'var(--error)' : (entry.score >= 20 ? 'var(--warning)' : 'var(--success)')};">${entry.score}/100</span>
+      </div>
+      <div class="history-meta-tile">
+        <span class="history-meta-label">${scannedLabel}</span>
+        <span class="history-meta-val">${scannedDetail}</span>
+      </div>
+      <div class="history-meta-tile">
+        <span class="history-meta-label">${tr ? 'Bulunan Tehdit' : 'Threats Found'}</span>
+        <span class="history-meta-val" style="color:${clean ? 'var(--success)' : 'var(--error)'};">${entry.threats_found}</span>
+      </div>
+      <div class="history-meta-tile">
+        <span class="history-meta-label">${tr ? 'Tarama Süresi' : 'Duration'}</span>
+        <span class="history-meta-val">${durStr}</span>
+      </div>
+    `;
+  }
+
+  const locs = entry.scanned_locations || [];
+  const locsWrap = document.getElementById('history-detail-locations-wrap');
+  const locsBox = document.getElementById('history-detail-locations');
+  if (locsWrap && locsBox) {
+    if (locs.length > 0) {
+      locsWrap.classList.remove('hidden');
+      locsWrap.style.display = 'flex';
+      locsBox.innerHTML = locs.map(l => `<span class="chip" style="cursor:default;font-family:var(--font-mono);font-size:11.5px;">${escapeHtml(l)}</span>`).join('');
+    } else {
+      locsWrap.classList.add('hidden');
+      locsWrap.style.display = 'none';
+      locsBox.innerHTML = '';
+    }
+  }
+
+  const findingsBox = document.getElementById('history-detail-findings');
+  if (findingsBox) {
+    const findings = entry.findings || [];
+    if (findings.length > 0) {
+      renderPlainReasons(findingsBox, findings, true);
+    } else if (entry.threats_found > 0) {
+      findingsBox.innerHTML = `
+        <div class="reason-item" style="font-size:13px;color:var(--fg-soft);">
+          ${tr
+            ? 'Bu kayıt eski sürümden (v0.1.8 ve öncesi) kaldığı için tek tek tehdit ayrıntıları saklanmamış. Yeni yapılan tüm taramalarda tespit edilen her dosya, kural kodu ve işlem seçenekleri eksiksiz kaydedilir.'
+            : 'This record was saved by an older version (v0.1.8 or earlier) before per-finding details were persisted. All new scans store full threat details, paths, and actions.'}
+        </div>
+      `;
+    } else {
+      findingsBox.innerHTML = `
+        <div class="reason-item" style="font-size:13px;color:var(--success);">
+          ✓ ${tr ? 'Bu taramada herhangi bir zararlı yazılım veya güvenlik tehdidi tespit edilmedi.' : 'No malware or security threats were detected in this scan.'}
+        </div>
+      `;
+    }
+  }
+
+  dlg.showModal();
+}
+
+document.getElementById('history-detail-close-btn')?.addEventListener('click', () => {
+  document.getElementById('history-detail-dialog')?.close();
+});
+
+document.getElementById('history-detail-delete-btn')?.addEventListener('click', async () => {
+  if (activeHistoryDetailEntry?.id) {
+    await deleteSingleHistoryEntry(activeHistoryDetailEntry.id);
+  }
+});
+
+document.getElementById('history-detail-copy-btn')?.addEventListener('click', async () => {
+  if (!activeHistoryDetailEntry) return;
+  const e = activeHistoryDetailEntry;
+  const text = [
+    `AurShield Tarama Geçmişi Raporu (${e.timestamp})`,
+    `Hedef: ${e.target}`,
+    `Mod: ${e.mode}`,
+    `Sonuç: ${e.threats_found > 0 ? `${e.threats_found} TEHDİT` : (e.cancelled ? 'DURDURULDU' : 'TEMİZ')} (Skor: ${e.score}/100)`,
+    `Taranan: ${e.items_scanned} öğe (${e.duration_ms} ms)`,
+    ...((e.scanned_locations || []).length ? [`Konumlar: ${e.scanned_locations.join(', ')}`] : []),
+    ...((e.findings || []).map(f => `- [${f.rule_id}] ${f.title_tr} (${f.file || '-'})`))
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(lang === 'tr' ? '✓ Geçmiş raporu panoya kopyalandı.' : '✓ History report copied to clipboard.');
+  } catch {}
+});
+
+document.getElementById('clear-history-btn')?.addEventListener('click', () => {
+  const dlg = document.getElementById('clear-history-dialog');
+  if (!dlg) return;
+  dlg.returnValue = 'cancel';
+  dlg.showModal();
+});
+
+document.getElementById('clear-history-dialog')?.addEventListener('close', async (e) => {
+  if (e.target.returnValue !== 'confirm' || !invoke) return;
+  try {
+    const removed = await invoke('clear_scan_history_cmd');
+    showToast(
+      lang === 'tr'
+        ? `✓ Tarama geçmişi tamamen temizlendi (${removed} kayıt silindi).`
+        : `✓ Scan history cleared (${removed} records removed).`
+    );
+    await refreshVaultAndHistory();
+  } catch (err) {
+    showToast(`${err}`);
+  }
+});
 
 // --- SETTINGS, WHITELIST & AUTO-SCAN PERSISTENCE ---
 function renderWhitelistChips() {

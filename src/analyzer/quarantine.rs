@@ -1,5 +1,5 @@
 use crate::analyzer::threat_intel::sha256_file;
-use crate::model::Verdict;
+use crate::model::{Finding, Verdict};
 use crate::settings::data_dir;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -39,10 +39,20 @@ pub struct ScanHistoryEntry {
     pub mode: String,
     pub target: String,
     pub items_scanned: usize,
+    #[serde(default)]
+    pub files_scanned: usize,
+    #[serde(default)]
+    pub apps_checked: usize,
     pub threats_found: usize,
     pub score: u32,
     pub verdict: Verdict,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub scanned_locations: Vec<String>,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
 }
 
 fn quarantine_dir() -> PathBuf {
@@ -208,20 +218,60 @@ pub fn delete_threat_file(path: &Path) -> Result<String, QuarantineError> {
     Ok(abs_str)
 }
 
-pub fn load_history() -> Vec<ScanHistoryEntry> {
-    fs::read_to_string(history_path())
+fn save_history_at(path: &Path, entries: &[ScanHistoryEntry]) -> Result<(), io::Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(entries)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    atomic_write_json(path, &json)
+}
+
+pub fn load_history_at(path: &Path) -> Vec<ScanHistoryEntry> {
+    fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<ScanHistoryEntry>>(&s).ok())
         .unwrap_or_default()
 }
 
-pub fn append_history(entry: ScanHistoryEntry) {
-    let mut list = load_history();
+pub fn append_history_at(path: &Path, entry: ScanHistoryEntry) {
+    let mut list = load_history_at(path);
     list.insert(0, entry);
     list.truncate(50);
-    if fs::create_dir_all(data_dir()).is_ok() {
-        if let Ok(json) = serde_json::to_string_pretty(&list) {
-            let _ = fs::write(history_path(), json);
-        }
+    let _ = save_history_at(path, &list);
+}
+
+pub fn delete_history_entry_at(path: &Path, id: &str) -> Result<bool, io::Error> {
+    let mut list = load_history_at(path);
+    let before = list.len();
+    list.retain(|e| e.id != id);
+    if list.len() == before {
+        return Ok(false);
     }
+    save_history_at(path, &list)?;
+    Ok(true)
+}
+
+pub fn clear_history_at(path: &Path) -> Result<usize, io::Error> {
+    let count = load_history_at(path).len();
+    save_history_at(path, &[])?;
+    Ok(count)
+}
+
+pub fn load_history() -> Vec<ScanHistoryEntry> {
+    load_history_at(&history_path())
+}
+
+pub fn append_history(entry: ScanHistoryEntry) {
+    append_history_at(&history_path(), entry);
+}
+
+/// Removes a single scan history record by ID. Returns `true` if a record was removed.
+pub fn delete_history_entry(id: &str) -> Result<bool, io::Error> {
+    delete_history_entry_at(&history_path(), id)
+}
+
+/// Clears all saved scan history records. Returns how many records were removed.
+pub fn clear_history() -> Result<usize, io::Error> {
+    clear_history_at(&history_path())
 }

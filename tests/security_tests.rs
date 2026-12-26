@@ -1017,6 +1017,86 @@ fn aurshield_never_self_detects_on_upgrades_archives_or_processes() {
     assert!(proc_findings.is_empty());
 }
 
+#[test]
+fn scan_history_stores_details_and_supports_single_and_full_clear() {
+    use aurshield::analyzer::quarantine::{
+        append_history_at, clear_history_at, delete_history_entry_at, load_history_at,
+        ScanHistoryEntry,
+    };
+    use aurshield::model::{Category, Finding, Severity, Verdict};
+
+    let tmp = TempDir::new().unwrap();
+    let hist_file = tmp.path().join("history.json");
+
+    // 1. Legacy v0.1.8 history JSON (without findings / scanned_locations) must deserialize cleanly
+    let legacy_json = r#"[{
+        "id": "H-legacy-1",
+        "timestamp": "2026-12-26 07:00:00 UTC",
+        "mode": "quick",
+        "target": "/tmp",
+        "items_scanned": 42,
+        "threats_found": 1,
+        "score": 50,
+        "verdict": "medium",
+        "duration_ms": 120
+    }]"#;
+    std::fs::write(&hist_file, legacy_json).unwrap();
+    let loaded_legacy = load_history_at(&hist_file);
+    assert_eq!(loaded_legacy.len(), 1);
+    assert_eq!(loaded_legacy[0].id, "H-legacy-1");
+    assert!(loaded_legacy[0].findings.is_empty());
+
+    // 2. Append rich detailed entry with findings + scanned_locations
+    append_history_at(
+        &hist_file,
+        ScanHistoryEntry {
+            id: "H-detailed-2".into(),
+            timestamp: "2026-12-26 11:30:00 UTC".into(),
+            mode: "manual_path".into(),
+            target: "/tmp/suspect".into(),
+            items_scanned: 15,
+            files_scanned: 14,
+            apps_checked: 1,
+            threats_found: 1,
+            score: 75,
+            verdict: Verdict::High,
+            duration_ms: 210,
+            cancelled: false,
+            scanned_locations: vec!["/tmp/suspect".into()],
+            findings: vec![Finding {
+                rule_id: "AV004".into(),
+                severity: Severity::Critical,
+                category: Category::Obfuscation,
+                title_tr: "Test madenci".into(),
+                title_en: "Test miner".into(),
+                explanation_tr: "Açıklama".into(),
+                explanation_en: "Explanation".into(),
+                file: Some("/tmp/suspect/miner".into()),
+                line: None,
+                snippet: None,
+                points: 65,
+            }],
+        },
+    );
+
+    let loaded = load_history_at(&hist_file);
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].id, "H-detailed-2");
+    assert_eq!(loaded[0].findings.len(), 1);
+    assert_eq!(loaded[0].scanned_locations, vec!["/tmp/suspect"]);
+
+    // 3. Delete single record by ID
+    assert!(delete_history_entry_at(&hist_file, "H-legacy-1").unwrap());
+    assert!(!delete_history_entry_at(&hist_file, "H-does-not-exist").unwrap());
+    let after_single = load_history_at(&hist_file);
+    assert_eq!(after_single.len(), 1);
+    assert_eq!(after_single[0].id, "H-detailed-2");
+
+    // 4. Clear all records
+    assert_eq!(clear_history_at(&hist_file).unwrap(), 1);
+    assert!(load_history_at(&hist_file).is_empty());
+}
+
 
 
 

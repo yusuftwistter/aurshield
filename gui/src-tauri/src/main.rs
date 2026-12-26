@@ -461,6 +461,18 @@ fn get_scan_history_cmd() -> Vec<aurshield::analyzer::quarantine::ScanHistoryEnt
 }
 
 #[tauri::command]
+fn delete_scan_history_entry_cmd(id: String) -> Result<bool, String> {
+    aurshield::analyzer::quarantine::delete_history_entry(&id)
+        .map_err(|e| format!("Geçmiş kaydı silinemedi: {e}"))
+}
+
+#[tauri::command]
+fn clear_scan_history_cmd() -> Result<usize, String> {
+    aurshield::analyzer::quarantine::clear_history()
+        .map_err(|e| format!("Tarama geçmişi temizlenemedi: {e}"))
+}
+
+#[tauri::command]
 async fn install_hook_pkexec_cmd(fail_on: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         aurshield::integration::hook::install_hook_with_pkexec(&fail_on)
@@ -873,6 +885,8 @@ fn main() {
             delete_quarantine_cmd,
             delete_threat_file_cmd,
             get_scan_history_cmd,
+            delete_scan_history_entry_cmd,
+            clear_scan_history_cmd,
             install_hook_pkexec_cmd,
             uninstall_hook_pkexec_cmd,
             test_notification_cmd,

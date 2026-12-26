@@ -82,7 +82,7 @@
           <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">Arch Linux · pacman</div>
         </div>
         <div class="sidebar-meta">
-          <span>AurShield v0.1.8 (Beta)</span>
+          <span>AurShield v0.1.9 (Beta)</span>
           <button id="lang-btn" type="button" class="lang-switch" aria-label="Change language">TR / EN</button>
         </div>
       </div>
@@ -464,8 +464,12 @@
 
         <!-- Scan History Table -->
         <div class="card" style="padding:0;overflow:hidden;">
-          <div style="padding:16px 20px;border-bottom:1px solid var(--border);">
-            <h3 style="margin:0;font-size:15px;" data-i18n="historySectionTitle">Son Tarama Geçmişi</h3>
+          <div style="padding:16px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <h3 style="margin:0;font-size:15px;" data-i18n="historySectionTitle">Son Tarama Geçmişi</h3>
+              <span id="history-count-badge" class="badge badge-info hidden">0</span>
+            </div>
+            <button id="clear-history-btn" type="button" class="btn btn-danger btn-sm hidden" data-i18n="clearHistoryBtn">Tüm Geçmişi Temizle</button>
           </div>
           <div tabindex="0" role="region" aria-label="Tarama geçmişi" class="table-wrap" style="border:0;border-radius:0;">
             <table class="clean-table">
@@ -475,10 +479,11 @@
                   <th scope="col" data-i18n="histTarget">Tarama Türü / Hedef</th>
                   <th scope="col" data-i18n="histScanned">Taranan</th>
                   <th scope="col" data-i18n="histResult">Sonuç</th>
+                  <th scope="col" style="text-align:right;" data-i18n="histActions">İşlemler</th>
                 </tr>
               </thead>
               <tbody id="history-tbody">
-                <tr><td colspan="4" style="color:var(--muted);" data-i18n="historyEmpty">Henüz kayıtlı tarama yok.</td></tr>
+                <tr><td colspan="5" style="color:var(--muted);" data-i18n="historyEmpty">Henüz kayıtlı tarama yok.</td></tr>
               </tbody>
             </table>
           </div>
@@ -782,6 +787,60 @@ prepare() {
       <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px;">
         <button value="cancel" autofocus class="btn" data-i18n="cancelDeleteBtn">Vazgeç</button>
         <button value="confirm" class="btn btn-danger" data-i18n="confirmDeleteBtn">Kalıcı Olarak Sil</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal: Scan History Detail Viewer -->
+  <dialog id="history-detail-dialog" closedby="any" aria-labelledby="history-detail-title">
+    <div class="dialog-inner">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <span id="history-detail-pill" class="badge badge-safe">TEMİZ</span>
+            <span id="history-detail-time" style="font-family:var(--font-mono);font-size:12px;color:var(--muted);"></span>
+          </div>
+          <h1 id="history-detail-title" style="margin:0;font-size:16px;word-break:break-word;" data-i18n="historyDetailTitle">Tarama Detayları</h1>
+        </div>
+        <form method="dialog">
+          <button value="close" class="btn btn-sm" data-i18n="closeBtn">Kapat</button>
+        </form>
+      </div>
+
+      <div class="history-detail-scroll">
+        <div id="history-detail-meta" class="history-meta-grid"></div>
+
+        <div id="history-detail-locations-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <strong style="font-size:12.5px;color:var(--muted);" data-i18n="scannedLocationsLabel">Taranan Konumlar</strong>
+          <div id="history-detail-locations" class="chip-row"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <strong style="font-size:13px;" data-i18n="historyFindingsTitle">Tespit Edilen Bulgular &amp; Tehditler</strong>
+          <div id="history-detail-findings" class="reasons-list"></div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border);">
+        <button id="history-detail-delete-btn" type="button" class="btn btn-danger btn-sm" data-i18n="deleteThisRecordBtn">Bu Kaydı Sil</button>
+        <div style="display:flex;gap:8px;">
+          <button id="history-detail-copy-btn" type="button" class="btn btn-sm" data-i18n="copyReportBtn">Raporu Kopyala</button>
+          <button id="history-detail-close-btn" type="button" class="btn btn-primary btn-sm" data-i18n="closeBtn">Kapat</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal: Clear All Scan History Confirmation -->
+  <dialog id="clear-history-dialog" closedby="any" aria-labelledby="clear-history-title">
+    <div class="dialog-inner">
+      <h1 id="clear-history-title" style="margin:0;font-size:17px;color:var(--error);" data-i18n="clearHistoryConfirmTitle">Tüm Tarama Geçmişi Temizlensin mi?</h1>
+      <p style="margin:0;font-size:13.5px;color:var(--fg-soft);" data-i18n="clearHistoryConfirmBody">
+        Kayıtlı tüm tarama geçmişi ve rapor kayıtları kalıcı olarak silinecektir. Karantinadaki dosyalarınız bundan etkilenmez.
+      </p>
+      <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px;">
+        <button value="cancel" autofocus class="btn" data-i18n="cancelDeleteBtn">Vazgeç</button>
+        <button value="confirm" class="btn btn-danger" data-i18n="confirmClearHistoryBtn">Tüm Geçmişi Temizle</button>
       </form>
     </div>
   </dialog>
