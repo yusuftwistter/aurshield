@@ -333,6 +333,14 @@ fn download_and_verify_asset(
 }
 
 fn refresh_desktop_caches_best_effort() {
+    if let Ok(cache_home) = env::var("XDG_CACHE_HOME") {
+        if !cache_home.trim().is_empty() {
+            let _ = fs::remove_file(Path::new(&cache_home).join("icon-cache.kcache"));
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let _ = fs::remove_file(Path::new(&home).join(".cache/icon-cache.kcache"));
+    }
     for (bin, args) in [
         ("kbuildsycoca6", &["--noincremental"][..]),
         ("kbuildsycoca5", &["--noincremental"][..]),

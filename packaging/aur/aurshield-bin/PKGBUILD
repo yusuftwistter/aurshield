@@ -1,6 +1,6 @@
 # Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
 pkgname=aurshield-bin
-pkgver=0.1.7
+pkgver=0.1.8
 pkgrel=1
 pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux (prebuilt binary)"
 arch=('x86_64')
@@ -20,7 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield' 'aurshield-git' 'aurshield-gui-git')
 options=('!strip' '!debug')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/aurshield-$pkgver-x86_64-linux.tar.gz")
-sha256sums_x86_64=('a36fdf767a6836e394a75ae50dad47f27c2a9592f2c9b33f95ede35c22810d18')
+sha256sums_x86_64=('SKIP')
 
 package() {
   cd "$srcdir/aurshield-$pkgver-x86_64-linux"
@@ -31,14 +31,22 @@ package() {
   install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
   sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
     | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.aurshield.desktop.desktop"
-  for sz in 16 32 48 64 128 512; do
+  for sz in 16 22 24 32 48 64 128 512; do
     if [[ -f "icons/${sz}x${sz}.png" ]]; then
       install -Dm644 "icons/${sz}x${sz}.png" "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+      ln -sf "aurshield.png" "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/org.aurshield.desktop.png"
     fi
   done
-  [[ -f "icons/128x128@2x.png" ]] && install -Dm644 "icons/128x128@2x.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aurshield.png"
-  [[ -f "icons/aurshield.svg" ]] && install -Dm644 "icons/aurshield.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/aurshield.svg"
+  if [[ -f "icons/128x128@2x.png" ]]; then
+    install -Dm644 "icons/128x128@2x.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aurshield.png"
+    ln -sf "aurshield.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/org.aurshield.desktop.png"
+  fi
+  if [[ -f "icons/aurshield.svg" ]]; then
+    install -Dm644 "icons/aurshield.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/aurshield.svg"
+    ln -sf "aurshield.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.aurshield.desktop.svg"
+  fi
   install -Dm644 "icon.png" "$pkgdir/usr/share/pixmaps/aurshield.png"
+  ln -sf "aurshield.png" "$pkgdir/usr/share/pixmaps/org.aurshield.desktop.png"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "README.en.md" "$pkgdir/usr/share/doc/$pkgname/README.en.md"

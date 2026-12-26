@@ -77,11 +77,14 @@ jobs:
           cp target/release/aurshield target/release/aurshield-gui "$APPDIR/usr/bin/"
           cp hooks/00-aurshield.hook "$APPDIR/usr/share/aurshield/00-aurshield.hook"
           cp rules/arch_linux_threats.yar "$APPDIR/usr/share/aurshield/rules/arch_linux_threats.yar"
-          for sz in 16 32 48 64 128 512; do
+          for sz in 16 22 24 32 48 64 128 512; do
             install -Dm644 "gui/src-tauri/icons/${sz}x${sz}.png" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+            ln -sf "aurshield.png" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/org.aurshield.desktop.png"
           done
           install -Dm644 "gui/src-tauri/icons/128x128@2x.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/aurshield.png"
+          ln -sf "aurshield.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/org.aurshield.desktop.png"
           cp gui/src-tauri/icons/aurshield.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/aurshield.svg"
+          ln -sf "aurshield.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/org.aurshield.desktop.svg"
           cp gui/src-tauri/icons/icon.png "$APPDIR/aurshield.png"
           cp gui/src-tauri/icons/icon.png "$APPDIR/.DirIcon"
           sed 's|Exec=.*|Exec=aurshield-gui|' packaging/aurshield.desktop > "$APPDIR/org.aurshield.desktop.desktop"
