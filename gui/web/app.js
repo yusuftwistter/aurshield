@@ -6,12 +6,14 @@ let lastScan = null;
 let lastAvReport = null;
 let lastCustomReport = null;
 let lastHookInstalled = false;
+let pendingAppUpdate = null;
 let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
   auto_scan_interval_hours: 24,
   start_in_tray_on_boot: true,
   minimize_to_tray_on_close: true,
+  auto_check_app_updates: true,
   auto_update_signatures: true,
   official_pkg_fp_shield: true,
   notifications_enabled: true,
@@ -115,6 +117,10 @@ const I18N = {
     settingsTitle: 'Koruma & Otomatik Tarama Ayarları',
     settingsSubtitle: "Otomatik arka plan taramasını açıp kapatın ve AurShield'in koruma modüllerini özelleştirin.",
     saveSettingsBtn: 'Ayarları Kaydet ve Uygula',
+    setAppUpdate: 'AurShield Uygulama Güncellemeleri (GitHub & AUR)',
+    setAppUpdateDesc: 'GitHub Releases ve AUR üzerinden yeni AurShield sürümlerini otomatik kontrol eder; isterseniz tek tıkla manuel de kontrol edebilirsiniz.',
+    checkAppUpdateBtn: 'Güncelleme Kontrol Et',
+    updateNowBtn: 'Şimdi Güncelle',
     setTrayAutostart: 'Bilgisayar Açılışında Arka Planda Gizli Başlat (Sistem Tepsisi)',
     setTrayAutostartDesc: 'Oturum açıldığında AurShield pencere açmadan sağ alttaki sistem tepsisinde otomatik olarak başlar.',
     setMinimizeTray: 'Pencere Kapatılınca Arka Planda Çalışmaya Devam Et',
@@ -261,6 +267,10 @@ const I18N = {
     settingsTitle: 'Protection & Auto-Scan Settings',
     settingsSubtitle: 'Turn background automatic scanning on/off and customize protection modules.',
     saveSettingsBtn: 'Save & Apply Settings',
+    setAppUpdate: 'AurShield App Updates (GitHub & AUR)',
+    setAppUpdateDesc: 'Automatically checks GitHub Releases & AUR for newer AurShield versions, or check manually anytime.',
+    checkAppUpdateBtn: 'Check for Updates',
+    updateNowBtn: 'Update Now',
     setTrayAutostart: 'Start Hidden in System Tray at Login',
     setTrayAutostartDesc: 'Automatically launches AurShield silently in the system tray whenever you sign in.',
     setMinimizeTray: 'Keep Running in System Tray on Close',
@@ -802,8 +812,11 @@ function syncSettingsForm(s) {
     notifications_enabled: true,
     start_in_tray_on_boot: true,
     minimize_to_tray_on_close: true,
+    auto_check_app_updates: true,
     ...s
   };
+  const appUpdEl = document.getElementById('opt-auto-app-update');
+  if (appUpdEl) appUpdEl.checked = currentSettings.auto_check_app_updates !== false;
   const trayBootEl = document.getElementById('opt-tray-autostart');
   if (trayBootEl) trayBootEl.checked = currentSettings.start_in_tray_on_boot !== false;
   const minTrayEl = document.getElementById('opt-minimize-tray');
@@ -845,6 +858,7 @@ async function persistCurrentSettings(showMessage = true) {
   if (!invoke) return;
   const updated = {
     ...currentSettings,
+    auto_check_app_updates: document.getElementById('opt-auto-app-update')?.checked ?? true,
     start_in_tray_on_boot: document.getElementById('opt-tray-autostart')?.checked ?? true,
     minimize_to_tray_on_close: document.getElementById('opt-minimize-tray')?.checked ?? true,
     auto_scan_background: document.getElementById('opt-auto-bg').checked,
@@ -875,6 +889,94 @@ async function persistCurrentSettings(showMessage = true) {
 }
 
 document.getElementById('save-settings-btn').addEventListener('click', () => persistCurrentSettings(true));
+
+function renderAppUpdateInfo(info, notifyIfUpToDate = false) {
+  if (!info) return;
+  const banner = document.getElementById('app-update-banner');
+  const bannerText = document.getElementById('app-update-banner-text');
+  const statusDesc = document.getElementById('app-update-status-desc');
+  const settingsApplyBtn = document.getElementById('apply-app-update-settings-btn');
+  const sourceLabel = info.aur_published ? 'AUR / GitHub' : 'GitHub Releases';
+
+  if (info.update_available) {
+    pendingAppUpdate = info;
+    const msg = lang === 'tr'
+      ? `Yeni AurShield sürümü hazır: v${info.current_version} → v${info.latest_version} (${sourceLabel})`
+      : `New AurShield release available: v${info.current_version} → v${info.latest_version} (${sourceLabel})`;
+    if (bannerText) bannerText.textContent = msg;
+    if (statusDesc) statusDesc.textContent = msg;
+    banner?.classList.remove('hidden');
+    settingsApplyBtn?.classList.remove('hidden');
+    showToast(`⬆ ${msg}`);
+  } else {
+    pendingAppUpdate = null;
+    banner?.classList.add('hidden');
+    settingsApplyBtn?.classList.add('hidden');
+    const okMsg = lang === 'tr'
+      ? `✓ AurShield güncel (v${info.current_version} · ${sourceLabel}).`
+      : `✓ AurShield is up to date (v${info.current_version} · ${sourceLabel}).`;
+    if (statusDesc) statusDesc.textContent = okMsg;
+    if (notifyIfUpToDate) showToast(okMsg);
+  }
+}
+
+async function runManualAppUpdateCheck() {
+  if (!invoke) return;
+  const btn = document.getElementById('check-app-update-btn');
+  if (btn) btn.disabled = true;
+  showToast(lang === 'tr' ? 'GitHub & AUR güncellemeleri kontrol ediliyor...' : 'Checking GitHub & AUR for updates...');
+  try {
+    const info = await invoke('check_app_update_cmd', { force: true });
+    renderAppUpdateInfo(info, true);
+  } catch (err) {
+    showToast(`${err}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function triggerApplyAppUpdate() {
+  if (!invoke || !pendingAppUpdate) return;
+  const b1 = document.getElementById('app-update-apply-btn');
+  const b2 = document.getElementById('apply-app-update-settings-btn');
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  showToast(lang === 'tr' ? `AurShield v${pendingAppUpdate.latest_version} güncelleniyor...` : `Updating to AurShield v${pendingAppUpdate.latest_version}...`);
+  try {
+    const msg = await invoke('apply_app_update_cmd', { info: pendingAppUpdate });
+    showToast(`✓ ${msg}`);
+  } catch (err) {
+    showToast(`${err}`);
+  } finally {
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
+  }
+}
+
+document.getElementById('check-app-update-btn')?.addEventListener('click', runManualAppUpdateCheck);
+document.getElementById('app-update-apply-btn')?.addEventListener('click', triggerApplyAppUpdate);
+document.getElementById('apply-app-update-settings-btn')?.addEventListener('click', triggerApplyAppUpdate);
+document.getElementById('app-update-dismiss-btn')?.addEventListener('click', () => {
+  document.getElementById('app-update-banner')?.classList.add('hidden');
+});
+
+function openHookSettingsFromCard() {
+  switchView('settings');
+  const hookBtn = document.getElementById('pkexec-install-hook-btn');
+  if (hookBtn) {
+    hookBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    hookBtn.focus();
+  }
+}
+
+document.getElementById('kpi-hook-card')?.addEventListener('click', openHookSettingsFromCard);
+document.getElementById('kpi-hook-card')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openHookSettingsFromCard(); }
+});
+document.getElementById('sidebar-status-card')?.addEventListener('click', openHookSettingsFromCard);
+document.getElementById('sidebar-status-card')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openHookSettingsFromCard(); }
+});
 
 document.getElementById('add-trusted-pkg-btn')?.addEventListener('click', () => {
   const inp = document.getElementById('whitelist-pkg-input');
@@ -947,17 +1049,26 @@ function renderSidebarHookStatus() {
   const dot = document.getElementById('sidebar-dot');
   const titleEl = document.getElementById('sidebar-status-title');
   const kpiHook = document.getElementById('kpi-hook-val');
+  const kpiNote = document.getElementById('kpi-hook-note');
   if (!dot || !titleEl || !kpiHook) return;
   if (lastHookInstalled) {
     dot.classList.remove('warn');
     titleEl.textContent = t('protectedTitle');
     kpiHook.textContent = lang === 'tr' ? 'Açık' : 'Active';
     kpiHook.style.color = 'var(--success)';
+    if (kpiNote) {
+      kpiNote.textContent = t('kpiProtectionNote');
+      kpiNote.style.color = 'var(--muted)';
+    }
   } else {
     dot.classList.add('warn');
     titleEl.textContent = t('unprotectedTitle');
     kpiHook.textContent = lang === 'tr' ? 'Kurulmadı' : 'Inactive';
     kpiHook.style.color = 'var(--warning)';
+    if (kpiNote) {
+      kpiNote.textContent = lang === 'tr' ? 'Etkinleştirmek için tıklayın →' : 'Click to enable →';
+      kpiNote.style.color = 'var(--primary)';
+    }
   }
 }
 
@@ -1188,6 +1299,10 @@ let bgDbSyncDone = false;
 window.__TAURI__?.event?.listen?.('sig-db-updated', () => {
   bgDbSyncDone = true;
   init();
+});
+
+window.__TAURI__?.event?.listen?.('app-update-checked', (ev) => {
+  if (ev?.payload) renderAppUpdateInfo(ev.payload, true);
 });
 
 init();

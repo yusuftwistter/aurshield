@@ -1,7 +1,7 @@
 # Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
 pkgbase=aurshield-git
 pkgname=('aurshield-git' 'aurshield-gui-git')
-pkgver=0.1.3.r0.g0000000
+pkgver=0.1.4.r0.g0000000
 pkgrel=1
 pkgdesc="Arch Linux & Arch-based distros antivirus, AUR supply-chain scanner, and pacman hook"
 arch=('x86_64' 'aarch64')
@@ -14,7 +14,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$srcdir/aurshield"
-  printf "0.1.3.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  printf "0.1.4.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
 prepare() {
@@ -62,7 +62,7 @@ package_aurshield-git() {
 
 package_aurshield-gui-git() {
   pkgdesc="AurShield Tauri v2 desktop antivirus & AUR security interface for Arch Linux"
-  depends=('aurshield-git' 'gtk3' 'webkit2gtk-4.1' 'librsvg')
+  depends=('aurshield-git' 'gtk3' 'webkit2gtk-4.1' 'librsvg' 'hicolor-icon-theme')
   provides=('aurshield-gui')
   conflicts=('aurshield-gui')
 
@@ -70,6 +70,11 @@ package_aurshield-gui-git() {
   install -Dm755 "target/release/aurshield-gui" "$pkgdir/usr/bin/aurshield-gui"
   sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
     | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.aurshield.desktop.desktop"
-  install -Dm644 "gui/src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aurshield.png"
+  for sz in 16 32 48 64 128 512; do
+    install -Dm644 "gui/src-tauri/icons/${sz}x${sz}.png" "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+  done
+  install -Dm644 "gui/src-tauri/icons/128x128@2x.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aurshield.png"
+  install -Dm644 "gui/src-tauri/icons/aurshield.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/aurshield.svg"
+  install -Dm644 "gui/src-tauri/icons/icon.png" "$pkgdir/usr/share/pixmaps/aurshield.png"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

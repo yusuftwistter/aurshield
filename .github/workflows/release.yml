@@ -48,11 +48,12 @@ jobs:
 
           # 1. Full bundle (Desktop GUI + CLI + installer)
           STAGE_FULL="dist/aurshield-${VERSION}-x86_64-linux"
-          mkdir -p "$STAGE_FULL/bin" "$STAGE_FULL/hooks" "$STAGE_FULL/rules" "$STAGE_FULL/packaging"
+          mkdir -p "$STAGE_FULL/bin" "$STAGE_FULL/hooks" "$STAGE_FULL/rules" "$STAGE_FULL/packaging" "$STAGE_FULL/icons"
           cp target/release/aurshield target/release/aurshield-gui "$STAGE_FULL/bin/"
           cp hooks/00-aurshield.hook "$STAGE_FULL/hooks/"
           cp rules/arch_linux_threats.yar "$STAGE_FULL/rules/"
           cp packaging/aurshield.desktop "$STAGE_FULL/packaging/"
+          cp gui/src-tauri/icons/* "$STAGE_FULL/icons/"
           cp gui/src-tauri/icons/icon.png "$STAGE_FULL/icon.png"
           cp packaging/install.sh packaging/uninstall.sh "$STAGE_FULL/"
           chmod +x "$STAGE_FULL/install.sh" "$STAGE_FULL/uninstall.sh"
@@ -72,10 +73,15 @@ jobs:
 
           # 3. Portable AppImage (AurShield-${VERSION}-x86_64.AppImage)
           APPDIR="dist/AurShield.AppDir"
-          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/aurshield/rules"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/aurshield/rules" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
           cp target/release/aurshield target/release/aurshield-gui "$APPDIR/usr/bin/"
           cp hooks/00-aurshield.hook "$APPDIR/usr/share/aurshield/00-aurshield.hook"
           cp rules/arch_linux_threats.yar "$APPDIR/usr/share/aurshield/rules/arch_linux_threats.yar"
+          for sz in 16 32 48 64 128 512; do
+            install -Dm644 "gui/src-tauri/icons/${sz}x${sz}.png" "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+          done
+          install -Dm644 "gui/src-tauri/icons/128x128@2x.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/aurshield.png"
+          cp gui/src-tauri/icons/aurshield.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/aurshield.svg"
           cp gui/src-tauri/icons/icon.png "$APPDIR/aurshield.png"
           cp gui/src-tauri/icons/icon.png "$APPDIR/.DirIcon"
           sed 's|Exec=.*|Exec=aurshield-gui|' packaging/aurshield.desktop > "$APPDIR/org.aurshield.desktop.desktop"

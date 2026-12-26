@@ -38,13 +38,23 @@ fi
 if [[ -f "$SCRIPT_DIR/packaging/aurshield.desktop" ]]; then
   rm -f /usr/share/applications/aurshield.desktop
   install -Dm644 "$SCRIPT_DIR/packaging/aurshield.desktop" /usr/share/applications/org.aurshield.desktop.desktop
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
   echo "  ✓ /usr/share/applications/org.aurshield.desktop.desktop"
+fi
+
+if [[ -d "$SCRIPT_DIR/icons" ]]; then
+  for sz in 16 32 48 64 128 512; do
+    [[ -f "$SCRIPT_DIR/icons/${sz}x${sz}.png" ]] && install -Dm644 "$SCRIPT_DIR/icons/${sz}x${sz}.png" "/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+  done
+  [[ -f "$SCRIPT_DIR/icons/128x128@2x.png" ]] && install -Dm644 "$SCRIPT_DIR/icons/128x128@2x.png" /usr/share/icons/hicolor/256x256/apps/aurshield.png
+  [[ -f "$SCRIPT_DIR/icons/aurshield.svg" ]] && install -Dm644 "$SCRIPT_DIR/icons/aurshield.svg" /usr/share/icons/hicolor/scalable/apps/aurshield.svg
 fi
 
 if [[ -f "$SCRIPT_DIR/icon.png" ]]; then
   install -Dm644 "$SCRIPT_DIR/icon.png" /usr/share/icons/hicolor/128x128/apps/aurshield.png
+  install -Dm644 "$SCRIPT_DIR/icon.png" /usr/share/pixmaps/aurshield.png
   command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
-  echo "  ✓ /usr/share/icons/hicolor/128x128/apps/aurshield.png"
+  echo "  ✓ /usr/share/icons/hicolor/*/apps/aurshield.{png,svg} & /usr/share/pixmaps/aurshield.png"
 fi
 
 if [[ -f "$SCRIPT_DIR/rules/arch_linux_threats.yar" ]]; then

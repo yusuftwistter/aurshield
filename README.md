@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Aşamasında (`v0.1.3`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (27/27) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+> **Beta Aşamasında (`v0.1.4`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (28/28) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
 >
 > * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
 > * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
@@ -157,9 +157,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.1.3-x86_64.AppImage
-  ./AurShield-0.1.3-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.3-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.1.4-x86_64.AppImage
+  ./AurShield-0.1.4-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.4-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -167,11 +167,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.3-x86_64-linux.tar.gz
-  cd aurshield-0.1.3-x86_64-linux
+  tar -xzf aurshield-0.1.4-x86_64-linux.tar.gz
+  cd aurshield-0.1.4-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.3-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.4-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Kayıtları Açılınca)*
 Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) yeni hesap kayıtları Arch Linux ekibi tarafından geçici olarak durdurulduğu için AUR yayını kayıtlar açılır açılmaz yapılacaktır:
@@ -294,6 +294,10 @@ aurshield av full
 # Yerleşik 154K+ imzalı çevrimdışı veritabanını güncelle (sudo gerektirmez)
 aurshield update-db
 
+# Yeni AurShield sürümünü GitHub & AUR üzerinden kontrol et / güncelle
+aurshield self-update --check
+aurshield self-update
+
 # Otomatik arka plan taramasını aç/kapat (systemd --user timer)
 aurshield av auto-enable --hours 24
 aurshield av auto-disable
@@ -343,7 +347,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 ## Geliştirme ve Testler
 
 ```bash
-# Tüm güvenlik testlerini çalıştır (27 entegrasyon testi)
+# Tüm güvenlik testlerini çalıştır (28 entegrasyon testi)
 cargo test --workspace
 
 # Masaüstü uygulamasını geliştirme modunda çalıştır

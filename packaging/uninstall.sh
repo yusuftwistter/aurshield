@@ -11,7 +11,11 @@ rm -f /usr/local/bin/aurshield
 rm -f /usr/local/bin/aurshield-gui
 rm -f /usr/share/applications/org.aurshield.desktop.desktop
 rm -f /usr/share/applications/aurshield.desktop
-rm -f /usr/share/icons/hicolor/128x128/apps/aurshield.png
+for sz in 16 32 48 64 128 256 512; do
+  rm -f "/usr/share/icons/hicolor/${sz}x${sz}/apps/aurshield.png"
+done
+rm -f /usr/share/icons/hicolor/scalable/apps/aurshield.svg
+rm -f /usr/share/pixmaps/aurshield.png
 rm -f /etc/pacman.d/hooks/00-aurshield.hook
 rm -rf /usr/share/aurshield
 

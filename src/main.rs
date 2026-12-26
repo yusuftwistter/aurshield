@@ -158,6 +158,13 @@ enum Commands {
         /// PKGBUILD içeren yerel paket klasörü
         pkg_dir: String,
     },
+
+    /// GitHub Releases ve AUR üzerinden yeni AurShield sürümünü kontrol eder veya günceller
+    SelfUpdate {
+        /// Sadece yeni sürüm olup olmadığını kontrol et, kurulum yapma
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -605,6 +612,59 @@ fn main() {
                     "{} İzole derleme başarıyla tamamlandı ({backend}).",
                     "[SANDBOX]".green().bold()
                 ),
+                Err(e) => {
+                    eprintln!("{} {e}", "[HATA]".red().bold());
+                    process::exit(1);
+                }
+            }
+        }
+
+        Commands::SelfUpdate { check } => {
+            println!(
+                "{} GitHub Releases & AUR üzerinden yeni AurShield sürümü kontrol ediliyor...",
+                "[GÜNCELLEME]".cyan().bold()
+            );
+            match aurshield::integration::app_update::check_for_app_update(true) {
+                Ok(info) => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&info).unwrap_or_default()
+                        );
+                        return;
+                    }
+                    if !info.update_available {
+                        println!(
+                            "{} AurShield güncel: v{} (en son sürüm: v{}).",
+                            "[GÜNCEL]".green().bold(),
+                            info.current_version,
+                            info.latest_version
+                        );
+                        return;
+                    }
+                    println!(
+                        "{} Yeni AurShield sürümü mevcut: v{} -> v{} (Kaynak: {})",
+                        "[YENİ SÜRÜM]".yellow().bold(),
+                        info.current_version,
+                        info.latest_version,
+                        if info.aur_published {
+                            "AUR / GitHub"
+                        } else {
+                            "GitHub Releases"
+                        }
+                    );
+                    if check {
+                        println!("  İndirme sayfası: {}", info.release_url);
+                        return;
+                    }
+                    match aurshield::integration::app_update::apply_app_update(&info, true) {
+                        Ok(msg) => println!("{} {msg}", "[TAMAM]".green().bold()),
+                        Err(e) => {
+                            eprintln!("{} {e}", "[HATA]".red().bold());
+                            process::exit(1);
+                        }
+                    }
+                }
                 Err(e) => {
                     eprintln!("{} {e}", "[HATA]".red().bold());
                     process::exit(1);

@@ -455,6 +455,28 @@ async fn update_virus_db_cmd() -> Result<String, String> {
     .map_err(|e| format!("Veritabanı güncelleme hatası: {e}"))?
 }
 
+#[tauri::command]
+async fn check_app_update_cmd(
+    force: bool,
+) -> Result<aurshield::integration::app_update::AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        aurshield::integration::app_update::check_for_app_update(force)
+    })
+    .await
+    .map_err(|e| format!("Sürüm kontrol görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+async fn apply_app_update_cmd(
+    info: aurshield::integration::app_update::AppUpdateInfo,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        aurshield::integration::app_update::apply_app_update(&info, false)
+    })
+    .await
+    .map_err(|e| format!("Güncelleme görevi başarısız: {e}"))?
+}
+
 fn read_distro_name() -> String {
     if let Ok(content) = fs::read_to_string("/etc/os-release") {
         for line in content.lines() {
@@ -591,8 +613,16 @@ fn main() {
                 true,
                 None::<&str>,
             )?;
+            let update_item = MenuItem::with_id(
+                app,
+                "check_update",
+                "Güncellemeleri Kontrol Et",
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quick_item, &quit_item])?;
+            let menu =
+                Menu::with_items(app, &[&show_item, &quick_item, &update_item, &quit_item])?;
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -626,6 +656,17 @@ fn main() {
                             );
                         });
                     }
+                    "check_update" => {
+                        show_main_window(app);
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(info) =
+                                aurshield::integration::app_update::check_for_app_update(true)
+                            {
+                                let _ = handle.emit("app-update-checked", info);
+                            }
+                        });
+                    }
                     "quit" => {
                         #[cfg(unix)]
                         let _ = fs::remove_file(&socket_for_quit);
@@ -655,6 +696,23 @@ fn main() {
                     let _ = aurshield::analyzer::sig_db::maybe_auto_update_if_stale(24);
                 }
                 let _ = db_handle.emit("sig-db-updated", ());
+
+                // Automatic app update check (cached 6h, checks GitHub Releases + AUR RPC)
+                if settings.auto_check_app_updates {
+                    if let Ok(info) = aurshield::integration::app_update::check_for_app_update(false)
+                    {
+                        if info.update_available {
+                            let _ = db_handle.emit("app-update-checked", info.clone());
+                            if settings.notifications_enabled {
+                                aurshield::integration::notify::send_desktop_notification(
+                                    &format!("AurShield v{} Hazır!", info.latest_version),
+                                    "Yeni AurShield sürümü yayınlandı. Tek tıkla güncellemek için AurShield'i açın.",
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
             });
 
             Ok(())
@@ -699,7 +757,9 @@ fn main() {
             install_hook_pkexec_cmd,
             uninstall_hook_pkexec_cmd,
             test_notification_cmd,
-            update_virus_db_cmd
+            update_virus_db_cmd,
+            check_app_update_cmd,
+            apply_app_update_cmd
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");

@@ -18,6 +18,8 @@ pub struct AppSettings {
     pub start_in_tray_on_boot: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray_on_close: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_app_updates: bool,
     pub auto_update_signatures: bool,
     pub official_pkg_fp_shield: bool,
     pub notifications_enabled: bool,
@@ -41,6 +43,7 @@ impl Default for AppSettings {
             auto_scan_interval_hours: 24,
             start_in_tray_on_boot: true,
             minimize_to_tray_on_close: true,
+            auto_check_app_updates: true,
             auto_update_signatures: true,
             official_pkg_fp_shield: true,
             notifications_enabled: true,

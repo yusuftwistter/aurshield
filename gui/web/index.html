@@ -73,7 +73,7 @@
 
       <!-- Sidebar Protection Status & Language Switch -->
       <div class="sidebar-footer">
-        <div class="shield-status-card">
+        <div id="sidebar-status-card" class="shield-status-card" role="button" tabindex="0" style="cursor:pointer;" title="Koruma Ayarlarına Git">
           <div class="status-row">
             <span id="sidebar-dot" class="pulse-dot"></span>
             <span id="sidebar-status-title">Koruma Aktif</span>
@@ -81,7 +81,7 @@
           <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">Arch Linux · pacman</div>
         </div>
         <div class="sidebar-meta">
-          <span>AurShield v0.1.3 (Beta)</span>
+          <span>AurShield v0.1.4 (Beta)</span>
           <button id="lang-btn" type="button" class="lang-switch" aria-label="Change language">TR / EN</button>
         </div>
       </div>
@@ -89,6 +89,17 @@
 
     <!-- Main Application Canvas -->
     <main class="main-canvas">
+      <!-- App Update Available Banner (shown automatically when newer GitHub/AUR release exists) -->
+      <div id="app-update-banner" class="card hidden" style="margin-bottom:14px;padding:12px 16px;border-color:color-mix(in srgb, var(--primary) 45%, var(--border));background:color-mix(in srgb, var(--primary) 10%, var(--surface));display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span class="badge badge-safe" id="app-update-badge">YENİ SÜRÜM</span>
+          <span id="app-update-banner-text" style="font-size:13.5px;font-weight:500;">Yeni AurShield sürümü mevcut!</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="app-update-apply-btn" type="button" class="btn btn-primary btn-sm" data-i18n="updateNowBtn">Şimdi Güncelle</button>
+          <button id="app-update-dismiss-btn" type="button" class="btn btn-sm" aria-label="Kapat">✕</button>
+        </div>
+      </div>
 
       <!-- VIEW 1: OVERVIEW (HOME) -->
       <section id="view-home" class="view-section" aria-labelledby="home-heading">
@@ -131,10 +142,10 @@
         <div style="height:16px"></div>
 
         <div class="kpi-grid-4">
-          <div class="kpi-card">
+          <div id="kpi-hook-card" class="kpi-card" role="button" tabindex="0" style="cursor:pointer;" title="Kurulum Kalkanını Yönet / Etkinleştir">
             <span class="kpi-label" data-i18n="kpiProtection">Kurulum Kalkanı</span>
             <span id="kpi-hook-val" class="kpi-value" style="color:var(--success);">Açık</span>
-            <span class="kpi-note" data-i18n="kpiProtectionNote">Zararlı kurulumları durdurur</span>
+            <span id="kpi-hook-note" class="kpi-note" data-i18n="kpiProtectionNote">Zararlı kurulumları durdurur</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label" data-i18n="kpiAutoScan">Otomatik Tarama</span>
@@ -494,6 +505,18 @@ prepare() {
         <div style="height:16px"></div>
 
         <div class="card">
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setAppUpdate">AurShield Uygulama Güncellemeleri (GitHub &amp; AUR)</h3>
+              <p id="app-update-status-desc" class="setting-desc" data-i18n="setAppUpdateDesc">GitHub Releases ve AUR üzerinden yeni AurShield sürümlerini otomatik kontrol eder; isterseniz tek tıkla manuel de kontrol edebilirsiniz.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button id="check-app-update-btn" type="button" class="btn btn-sm" data-i18n="checkAppUpdateBtn">Güncelleme Kontrol Et</button>
+              <button id="apply-app-update-settings-btn" type="button" class="btn btn-primary btn-sm hidden" data-i18n="updateNowBtn">Şimdi Güncelle</button>
+              <input id="opt-auto-app-update" type="checkbox" class="toggle-pill" checked aria-label="Otomatik uygulama güncelleme kontrolü" />
+            </div>
+          </div>
+
           <div class="setting-row">
             <div>
               <h3 class="setting-title" data-i18n="setTrayAutostart">Bilgisayar Açılışında Arka Planda Gizli Başlat (Sistem Tepsisi)</h3>

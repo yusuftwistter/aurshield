@@ -759,6 +759,63 @@ fn tray_autostart_desktop_entry_and_settings_defaults() {
     let legacy: AppSettings = serde_json::from_str(r#"{"language":"tr"}"#).unwrap();
     assert!(legacy.start_in_tray_on_boot);
     assert!(legacy.minimize_to_tray_on_close);
+    assert!(legacy.auto_check_app_updates);
+}
+
+#[test]
+fn app_update_semver_url_validation_and_upgrade_commands() {
+    use aurshield::integration::app_update::{
+        build_upgrade_shell_command, is_newer_version, is_trusted_release_url, parse_semver,
+        AppUpdateInfo,
+    };
+
+    assert_eq!(parse_semver("v0.1.4"), Some((0, 1, 4)));
+    assert_eq!(parse_semver("0.2.0-beta"), Some((0, 2, 0)));
+    assert!(is_newer_version("0.1.3", "0.1.4"));
+    assert!(is_newer_version("0.1.9", "0.2.0"));
+    assert!(!is_newer_version("0.1.4", "0.1.4"));
+    assert!(!is_newer_version("0.2.0", "0.1.9"));
+
+    assert!(is_trusted_release_url(
+        "https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/AurShield-0.1.4-x86_64.AppImage"
+    ));
+    assert!(!is_trusted_release_url(
+        "https://evil.example/AurShield.AppImage"
+    ));
+    assert!(!is_trusted_release_url(
+        "https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/a.zst;rm -rf /"
+    ));
+
+    let aur_info = AppUpdateInfo {
+        current_version: "0.1.3".into(),
+        latest_version: "0.1.4".into(),
+        update_available: true,
+        release_url: "https://github.com/yusuftwistter/aurshield/releases/tag/v0.1.4".into(),
+        release_notes: String::new(),
+        install_method: "aur".into(),
+        installed_pkg_name: Some("aurshield-bin".into()),
+        aur_published: true,
+        pkg_zst_urls: vec![],
+        appimage_url: None,
+        tarball_url: None,
+        sha256sums_url: None,
+        checked_at: "2026-12-26T00:00:00Z".into(),
+    };
+    let aur_cmd = build_upgrade_shell_command(&aur_info).unwrap();
+    assert!(aur_cmd.contains("-S aurshield-bin"));
+
+    let mut gh_info = aur_info.clone();
+    gh_info.install_method = "pacman_github".into();
+    gh_info.aur_published = false;
+    gh_info.pkg_zst_urls = vec![
+        "https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/aurshield-git-0.1.4-1-x86_64.pkg.tar.zst".into()
+    ];
+    let gh_cmd = build_upgrade_shell_command(&gh_info).unwrap();
+    assert!(gh_cmd.starts_with("sudo pacman -U --needed https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/"));
+
+    // Untrusted URL must be rejected
+    gh_info.pkg_zst_urls = vec!["https://attacker.tld/evil.pkg.tar.zst".into()];
+    assert!(build_upgrade_shell_command(&gh_info).is_err());
 }
 
 
