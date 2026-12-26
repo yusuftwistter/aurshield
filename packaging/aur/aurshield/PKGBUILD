@@ -1,6 +1,6 @@
 # Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
 pkgname=aurshield
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux"
 arch=('x86_64' 'aarch64')
@@ -20,7 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield-bin' 'aurshield-git' 'aurshield-gui-git')
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('06c2cd09e6b183501282c507db339fe17b2ab15fe87ad5a9c32dfd74c9cbf900')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"

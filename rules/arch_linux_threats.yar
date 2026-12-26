@@ -1,3 +1,4 @@
+// aurshield-rules-version: 2
 // AurShield Built-in Linux Malware YARA Rulepack (14 High-Signal Rules)
 // Drop custom .yar files into ~/.config/aurshield/rules/ to extend automatically.
 
@@ -25,10 +26,10 @@ rule Linux_Systemd_User_Backdoor {
         description_en = "Creates a hidden user systemd service for persistence"
     strings:
         $dir = ".config/systemd/user" nocase
-        $en = "systemctl --user enable" nocase
-        $now = "systemctl --user start" nocase
+        $act1 = "systemctl --user enable" nocase
+        $act2 = "systemctl --user start" nocase
     condition:
-        2 of them
+        $dir and any of ($act*)
 }
 
 rule Linux_Kernel_Module_Rootkit_Loader {
@@ -40,7 +41,6 @@ rule Linux_Kernel_Module_Rootkit_Loader {
     strings:
         $a = "insmod " nocase
         $b = "/dev/kmem" nocase
-        $c = "/proc/kallsyms" nocase
     condition:
         any of them
 }
@@ -54,24 +54,26 @@ rule Linux_Clipboard_Crypto_Clipper {
     strings:
         $clip1 = "xclip" nocase
         $clip2 = "wl-paste" nocase
-        $btc = "bc1q" nocase
-        $eth = "0x[a-fA-F0-9]{40}" nocase
+        $clip3 = "xsel" nocase
+        $wallet_btc = /\bbc1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{25,62}\b/i
+        $wallet_eth = /\b0x[a-fA-F0-9]{40}\b/
+        $wallet_xmr = /\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b/
     condition:
-        2 of them
+        any of ($clip*) and any of ($wallet*)
 }
 
 rule Linux_Fileless_Memfd_Dropper {
     meta:
         id = "YARA005"
         severity = "critical"
-        description_tr = "Diske yazmadan doğrudan RAM üzerinde çalışan fileless zararlı (memfd_create)"
-        description_en = "Fileless in-memory execution via memfd_create and /proc/self/fd"
+        description_tr = "Diske yazmadan doğrudan RAM üzerinde çalışan fileless zararlı (memfd_create + fexecve/execveat)"
+        description_en = "Fileless in-memory execution via memfd_create and fexecve/execveat"
     strings:
-        $m1 = "memfd_create"
-        $m2 = "/proc/self/fd/"
-        $m3 = "fexecve"
+        $mem = "memfd_create"
+        $exec1 = "fexecve"
+        $exec2 = "execveat"
     condition:
-        2 of them
+        $mem and any of ($exec*)
 }
 
 rule Linux_Kinsing_Cloud_Cryptominer {
@@ -126,11 +128,11 @@ rule Linux_SSH_Authorized_Keys_Backdoor {
         description_tr = "Saldırganın SSH açık anahtarını authorized_keys dosyasına gizlice ekliyor"
         description_en = "Silently injects an attacker SSH public key into ~/.ssh/authorized_keys"
     strings:
-        $a = "ssh-rsa AAAA"
-        $b = "ssh-ed25519 AAAA"
-        $c = "authorized_keys"
+        $key1 = "ssh-rsa AAAA"
+        $key2 = "ssh-ed25519 AAAA"
+        $target = "authorized_keys"
     condition:
-        2 of them
+        any of ($key*) and $target
 }
 
 rule Linux_Token_Or_Session_Stealer {
@@ -140,12 +142,12 @@ rule Linux_Token_Or_Session_Stealer {
         description_tr = "Discord, Telegram veya tarayıcı oturum token'larını çalma girişimi"
         description_en = "Attempts to harvest Discord, Telegram, or browser session tokens"
     strings:
-        $a = "discord/Local Storage/leveldb" nocase
-        $b = "Telegram Desktop/tdata" nocase
-        $c = "api.telegram.org/bot" nocase
-        $d = "discord.com/api/webhooks/" nocase
+        $steal1 = "discord/Local Storage/leveldb" nocase
+        $steal2 = "Telegram Desktop/tdata" nocase
+        $exfil1 = "api.telegram.org/bot" nocase
+        $exfil2 = "discord.com/api/webhooks/" nocase
     condition:
-        2 of them
+        any of ($steal*) and any of ($exfil*)
 }
 
 rule Linux_Ransomware_Indicator {

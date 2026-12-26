@@ -26,6 +26,7 @@ let currentSettings = {
   block_threshold: 'high',
   language: 'tr',
   trusted_packages: [],
+  trusted_files: [],
   excluded_paths: ['/proc', '/sys', '/dev', '/run']
 };
 
@@ -161,6 +162,8 @@ const I18N = {
     whitelistDesc: 'Kendi yazdığınız betikler veya güvendiğiniz uygulamalar yanlış alarm veriyorsa buradan istisna ekleyebilirsiniz.',
     trustedPkgsLabel: 'Güvenilen Paketler',
     excludedPathsLabel: 'Taramadan Hariç Tutulan Klasörler',
+    trustedFilesLabel: 'Güvenilen Dosyalar (SHA-256 Kilitli)',
+    trustedFilesHint: 'Dosya tek 1 bayt bile değişirse SHA-256 bozulur ve tarama otomatik yeniden devreye girer.',
     addBtn: 'Ekle',
     trustAppBtn: 'Bu Uygulamaya Güven',
     setAutoInstall: 'Otomatik Kurulum Kalkanı (Pacman Hook)',
@@ -334,6 +337,8 @@ const I18N = {
     whitelistDesc: 'Add exceptions here if your own scripts or trusted apps trigger false alarms.',
     trustedPkgsLabel: 'Trusted Packages',
     excludedPathsLabel: 'Excluded Folders',
+    trustedFilesLabel: 'Trusted Files (SHA-256 Pinned)',
+    trustedFilesHint: 'If a file changes by even 1 byte, its SHA-256 mismatch automatically resumes full scanning.',
     addBtn: 'Add',
     trustAppBtn: 'Trust This App',
     setAutoInstall: 'Automatic Install Shield (Pacman Hook)',
@@ -573,6 +578,17 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
       const isProtectedSys = target.filePath && protectedPrefixes.some(p => target.filePath.startsWith(p));
       const canQuarantine = allowQuarantine && target.filePath && !isProtectedSys;
       const isTrustedAur = target.aurPkg && (currentSettings.trusted_packages || []).some(p => p.toLowerCase() === target.aurPkg.toLowerCase());
+      const isTrustedFile = target.filePath && (currentSettings.trusted_files || []).some(e => e.path === target.filePath);
+      const isSharedDangerDir = (dir) => {
+        if (!dir || dir === '/') return true;
+        const clean = dir.replace(/\/+$/, '');
+        return ['/usr/local/bin', '/tmp', '/var/tmp', '/dev/shm'].includes(clean)
+          || clean.endsWith('/.local/bin')
+          || clean.endsWith('/Downloads')
+          || clean.endsWith('/İndirilenler')
+          || clean.endsWith('/Applications')
+          || clean.endsWith('/AppImages');
+      };
       const tierBadge = isThreat
         ? `<span class="badge badge-danger">${tr ? 'Tehdit' : 'Threat'}</span>`
         : `<span class="badge badge-warn">${tr ? 'Uyarı / İtibar' : 'Advisory'}</span>`;
@@ -583,9 +599,10 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
         actionButtons.push(`<button type="button" class="btn btn-sm trust-aur-hit-btn" data-pkg="${escapeHtml(target.aurPkg)}" ${isTrustedAur ? 'disabled' : ''}>${isTrustedAur ? (tr ? 'Güvenilenlerde ✓' : 'Trusted ✓') : (tr ? 'Güvenilenlere Ekle' : 'Trust Package')}</button>`);
       }
       if (canQuarantine) {
+        actionButtons.push(`<button type="button" class="btn btn-sm trust-file-hit-btn" data-file="${escapeHtml(target.filePath)}" ${isTrustedFile ? 'disabled' : ''}>${isTrustedFile ? (tr ? 'Güvenilenlerde (SHA-256) ✓' : 'Trusted (SHA-256) ✓') : (tr ? 'Bu Dosyaya Güven (SHA-256)' : 'Trust File (SHA-256)')}</button>`);
         actionButtons.push(`<button type="button" class="btn btn-sm quarantine-hit-btn" data-q-idx="${idx}">${t('quarantineBtn')}</button>`);
         actionButtons.push(`<button type="button" class="btn btn-danger btn-sm delete-hit-btn" data-d-idx="${idx}">${t('deleteBtn')}</button>`);
-        if (target.parentDir && target.parentDir !== '/') {
+        if (target.parentDir && !isSharedDangerDir(target.parentDir)) {
           actionButtons.push(`<button type="button" class="btn btn-sm exclude-dir-hit-btn" data-dir="${escapeHtml(target.parentDir)}">${tr ? 'Klasörü Hariç Tut' : 'Exclude Folder'}</button>`);
         }
       }
@@ -633,10 +650,7 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
         if (!pkg) return;
         const histDlg = document.getElementById('history-detail-dialog');
         if (histDlg?.open) histDlg.close();
-        switchView('scan');
-        const inp = document.getElementById('pkg-input');
-        if (inp) inp.value = pkg;
-        runScan(pkg);
+        runAurScan(pkg);
       });
     });
 
@@ -652,6 +666,29 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
         btn.disabled = true;
         btn.textContent = tr ? 'Güvenilenlerde ✓' : 'Trusted ✓';
         showToast(tr ? `✓ '${pkg}' güvenilen uygulamalara eklendi.` : `✓ Added '${pkg}' to trusted packages.`);
+      });
+    });
+
+    listRoot.querySelectorAll('.trust-file-hit-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const filePath = btn.dataset.file;
+        if (!filePath || !invoke) return;
+        try {
+          const entry = await invoke('trust_file_cmd', { filePath });
+          const existing = (currentSettings.trusted_files || []).filter(e => e.path !== entry.path);
+          currentSettings.trusted_files = [...existing, entry];
+          renderWhitelistChips();
+          btn.disabled = true;
+          btn.textContent = tr ? 'Güvenilenlerde (SHA-256) ✓' : 'Trusted (SHA-256) ✓';
+          const shortSha = (entry.sha256 || '').slice(0, 10);
+          showToast(
+            tr
+              ? `✓ Dosya SHA-256 (${shortSha}…) ile güvenilenlere kilitlendi.`
+              : `✓ File pinned as trusted with SHA-256 (${shortSha}…).`
+          );
+        } catch (err) {
+          showToast(`${err}`);
+        }
       });
     });
 
@@ -1465,11 +1502,30 @@ function renderWhitelistChips() {
       });
     });
   }
+  const fileBox = document.getElementById('trusted-files-list');
+  if (fileBox) {
+    const files = currentSettings.trusted_files || [];
+    fileBox.innerHTML = files.length === 0
+      ? `<span style="font-size:12px;color:var(--muted);">${lang === 'tr' ? 'Henüz kilitlenen dosya yok — tarama sonuçlarındaki "Bu Dosyaya Güven (SHA-256)" butonuyla ekleyebilirsiniz.' : 'No pinned files yet — use "Trust File (SHA-256)" on any file finding.'}</span>`
+      : files.map(e => {
+          const base = (e.path || '').split('/').pop() || e.path;
+          const shortSha = (e.sha256 || '').slice(0, 10);
+          return `<button type="button" class="chip remove-trusted-file" data-path="${escapeHtml(e.path)}" title="${escapeHtml(`${e.path}\nSHA-256: ${e.sha256}`)}">${escapeHtml(base)} · ${escapeHtml(shortSha)}… ✕</button>`;
+        }).join('');
+    fileBox.querySelectorAll('.remove-trusted-file').forEach(b => {
+      b.addEventListener('click', () => {
+        currentSettings.trusted_files = (currentSettings.trusted_files || []).filter(x => x.path !== b.dataset.path);
+        persistCurrentSettings(false);
+        showToast(lang === 'tr' ? 'Dosya güven listesinden çıkarıldı.' : 'Removed file from trusted list.');
+      });
+    });
+  }
 }
 
 function syncSettingsForm(s) {
   currentSettings = {
     trusted_packages: [],
+    trusted_files: [],
     excluded_paths: ['/proc', '/sys', '/dev', '/run'],
     notifications_enabled: true,
     start_in_tray_on_boot: true,

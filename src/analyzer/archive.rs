@@ -162,8 +162,11 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
             });
         }
 
-        // 3. SUID / SGID bits inside package archive
-        if (mode & 0o4000) != 0 || (mode & 0o2000) != 0 {
+        // 3. SUID / SGID bits inside package archive (exempt standard 0o4755 Chromium/Electron chrome-sandbox)
+        let is_legit_chrome_sandbox = (norm_path.eq_ignore_ascii_case("chrome-sandbox")
+            || norm_path.to_ascii_lowercase().ends_with("/chrome-sandbox"))
+            && (mode & 0o7777) == 0o4755;
+        if ((mode & 0o4000) != 0 || (mode & 0o2000) != 0) && !is_legit_chrome_sandbox {
             findings.push(Finding {
                 rule_id: "AS504".to_string(),
                 severity: Severity::High,

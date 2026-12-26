@@ -130,7 +130,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Persistence,
                 points: 30,
                 pattern: Regex::new(
-                    r"(?i)(>>?\s*(~|\$HOME|\$\{HOME\})/(\.bashrc|\.zshrc|\.profile|\.bash_profile|\.config/autostart)|>>?\s*/etc/(crontab|cron\.d/|profile\b)|crontab\s+-)",
+                    r"(?i)(>>?\s*(~|\$HOME|\$\{HOME\})/(\.bashrc|\.zshrc|\.profile|\.bash_profile|\.config/autostart)|>>?\s*/etc/(crontab|cron\.d/|profile\b)|(?:^|[|;&(\s])crontab\s+-(?:\s|$|[;|&)])|\|\s*crontab\b)",
                 )
                 .unwrap(),
                 title_tr: "Kalıcılık (Persistence) mekanizması tespit edildi",
@@ -234,12 +234,14 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
     };
 
     let mut brace_depth: i32 = 0;
+    let mut chrome_sandbox_vars: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = idx + 1;
 
         // 1. Always check for Trojan Source / invisible bidirectional Unicode characters (even in comments)
-        if let Some(ch) = find_trojan_unicode(raw_line) {
+        if let Some(ch) = find_trojan_unicode(raw_line, line_no) {
             findings.push(Finding {
                 rule_id: "AS014".to_string(),
                 severity: Severity::Critical,
@@ -296,6 +298,9 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
             continue;
         }
 
+        // Track simple shell variable assignments pointing to Chromium/Electron `chrome-sandbox`
+        update_chrome_sandbox_vars(code_part, &mut chrome_sandbox_vars);
+
         let in_restricted_ctx = matches!(
             current_ctx,
             ScriptContext::InstallHook | ScriptContext::PkgbuildPackage
@@ -308,6 +313,12 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
             if rule.pattern.is_match(code_part) {
                 // Allow localhost raw IPs for AS006
                 if rule.id == "AS006" && localhost_ip_regex().is_match(code_part) {
+                    continue;
+                }
+                // Exempt legitimate Chromium/Electron `chrome-sandbox` SUID chmod (4755 / u+s)
+                if rule.id == "AS009"
+                    && is_safe_chrome_sandbox_chmod(code_part, &chrome_sandbox_vars)
+                {
                     continue;
                 }
                 findings.push(Finding {
@@ -351,16 +362,264 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
     findings
 }
 
-fn find_trojan_unicode(line: &str) -> Option<char> {
-    line.chars().find(|&c| {
-        matches!(
-            c as u32,
-            0x202A..=0x202E // Bidi embeddings & overrides (LRE, RLE, PDF, LRO, RLO)
-            | 0x2066..=0x2069 // Bidi isolates (LRI, RLI, FSI, PDI)
-            | 0x200B..=0x200F // Zero-width space/joiners/marks
-            | 0xFEFF // BOM mid-file / zero-width no-break space
+fn is_emoji_or_script_join_neighbor(ch: char) -> bool {
+    let cp = ch as u32;
+    cp >= 0x1F000
+        || matches!(
+            cp,
+            0x2600..=0x27BF
+                | 0x2300..=0x23FF
+                | 0x2B00..=0x2BFF
+                | 0xFE0E..=0xFE0F
+                | 0x20E3
+                | 0x200D
+                | 0x0600..=0x06FF
+                | 0x0900..=0x0DFF
         )
-    })
+}
+
+fn is_rtl_script_char(ch: char) -> bool {
+    matches!(ch as u32, 0x0590..=0x06FF)
+}
+
+/// Detects true Trojan Source (CVE-2021-42574) bidirectional control characters and suspicious
+/// zero-width obfuscation while permitting legitimate UTF-8 BOM at file start and emoji ZWJ sequences.
+fn find_trojan_unicode(line: &str, line_no: usize) -> Option<char> {
+    let chars: Vec<char> = line.chars().collect();
+    for (idx, &c) in chars.iter().enumerate() {
+        let cp = c as u32;
+        match cp {
+            // True Trojan Source BiDi embeddings, overrides, and isolates — ALWAYS critical
+            0x202A..=0x202E | 0x2066..=0x2069 => return Some(c),
+            // UTF-8 BOM is valid strictly at byte/char 0 of line 1; flag mid-file U+FEFF
+            0xFEFF => {
+                if line_no > 1 || idx > 0 {
+                    return Some(c);
+                }
+            }
+            // ZWJ / ZWNJ: legitimate inside compound emojis (e.g. 😶‍🌫️, 👨‍💻) or Indic/Arabic shaping
+            0x200C | 0x200D => {
+                let prev_ok = idx
+                    .checked_sub(1)
+                    .and_then(|p| chars.get(p))
+                    .is_some_and(|&ch| is_emoji_or_script_join_neighbor(ch));
+                let next_ok = chars
+                    .get(idx + 1)
+                    .is_some_and(|&ch| is_emoji_or_script_join_neighbor(ch));
+                if !(prev_ok || next_ok) {
+                    return Some(c);
+                }
+            }
+            // LRM / RLM marks: ignore next to Arabic/Hebrew text, flag inside code
+            0x200E | 0x200F => {
+                let prev_rtl = idx
+                    .checked_sub(1)
+                    .and_then(|p| chars.get(p))
+                    .is_some_and(|&ch| is_rtl_script_char(ch));
+                let next_rtl = chars
+                    .get(idx + 1)
+                    .is_some_and(|&ch| is_rtl_script_char(ch));
+                if !(prev_rtl || next_rtl) {
+                    return Some(c);
+                }
+            }
+            // Zero-width space in code is suspicious
+            0x200B => return Some(c),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn target_is_chrome_sandbox(raw: &str, sandbox_vars: &std::collections::HashSet<String>) -> bool {
+    let clean = raw.trim().trim_matches('"').trim_matches('\'');
+    if clean.is_empty() {
+        return false;
+    }
+    let lower = clean.to_ascii_lowercase();
+    if lower == "chrome-sandbox" || lower.ends_with("/chrome-sandbox") {
+        return true;
+    }
+    // Check exact variable expansion `$VAR` or `${VAR}`
+    if let Some(rest) = clean.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        return sandbox_vars.contains(rest);
+    }
+    if let Some(rest) = clean.strip_prefix('$') {
+        return sandbox_vars.contains(rest);
+    }
+    false
+}
+
+fn update_chrome_sandbox_vars(
+    code_part: &str,
+    sandbox_vars: &mut std::collections::HashSet<String>,
+) {
+    let mut s = code_part.trim();
+    for prefix in ["local ", "export ", "readonly ", "declare "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start();
+            break;
+        }
+    }
+    // Handle chained assignments on one line split by `;`
+    for stmt in split_shell_subcommands(s) {
+        let st = stmt.trim();
+        let Some((lhs, rhs)) = st.split_once('=') else {
+            continue;
+        };
+        let var = lhs.trim();
+        if var.is_empty()
+            || !var
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let val = rhs.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+        if val == "chrome-sandbox" || val.ends_with("/chrome-sandbox") {
+            sandbox_vars.insert(var.to_string());
+        } else {
+            // Reassigned to a non-sandbox path -> revoke exemption immediately
+            sandbox_vars.remove(var);
+        }
+    }
+}
+
+fn split_shell_subcommands(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' if !in_single => escaped = true,
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b';' | b'|' | b'&' if !in_single && !in_double => {
+                parts.push(line[start..i].trim());
+                if (b == b'|' || b == b'&') && i + 1 < bytes.len() && bytes[i + 1] == b {
+                    i += 1;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(line[start..].trim());
+    parts
+}
+
+fn tokenize_shell_words(cmd: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for c in cmd.chars() {
+        if escaped {
+            cur.push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if !in_single => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            ch if ch.is_whitespace() && !in_single && !in_double => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn is_safe_suid_sandbox_mode(mode: &str) -> bool {
+    let lower = mode.to_ascii_lowercase();
+    // Standard non-world-writable numeric SUID modes (4755, 4750, 4711, 4555)
+    if lower.len() == 4 && lower.chars().all(|c| ('0'..='7').contains(&c)) {
+        let bytes = lower.as_bytes();
+        let special = bytes[0] - b'0';
+        let other = bytes[3] - b'0';
+        // Only SUID (4), never world-writable (other write bit = 2)
+        return special == 4 && (other & 2) == 0;
+    }
+    // Symbolic SUID modes like `u+s`, `+s`, `u+xs` (never granting `o+w` / `a+w`)
+    if lower.contains('s') && !lower.contains('w') && !lower.contains('g') {
+        return lower
+            .chars()
+            .all(|c| matches!(c, 'u' | '+' | 'r' | 'x' | 's' | ','));
+    }
+    false
+}
+
+/// Returns `true` ONLY when every SUID `chmod` invocation on `code_part` exclusively targets
+/// Chromium/Electron's standard `chrome-sandbox` with a safe non-world-writable mode.
+fn is_safe_chrome_sandbox_chmod(
+    code_part: &str,
+    sandbox_vars: &std::collections::HashSet<String>,
+) -> bool {
+    let mut checked_any = false;
+    for sub in split_shell_subcommands(code_part) {
+        let words = tokenize_shell_words(sub);
+        let Some(chmod_pos) = words.iter().position(|w| {
+            w == "chmod" || w.ends_with("/chmod")
+        }) else {
+            continue;
+        };
+        let rest = &words[chmod_pos + 1..];
+        let mut idx = 0usize;
+        while idx < rest.len() && rest[idx].starts_with('-') && rest[idx] != "--" {
+            idx += 1;
+        }
+        if idx < rest.len() && rest[idx] == "--" {
+            idx += 1;
+        }
+        let Some(mode) = rest.get(idx) else {
+            return false;
+        };
+        // Only check chmod subcommands that actually set SUID/SGID
+        let sets_suid = mode.contains("+s")
+            || (mode.contains('+') && mode.contains('s'))
+            || (mode.len() == 4
+                && matches!(mode.as_bytes()[0], b'4' | b'6' | b'7')
+                && mode.chars().all(|c| ('0'..='7').contains(&c)));
+        if !sets_suid {
+            continue;
+        }
+        checked_any = true;
+        if !is_safe_suid_sandbox_mode(mode) {
+            return false;
+        }
+        let targets = &rest[idx + 1..];
+        if targets.is_empty() {
+            return false;
+        }
+        if !targets
+            .iter()
+            .all(|t| target_is_chrome_sandbox(t, sandbox_vars))
+        {
+            return false;
+        }
+    }
+    checked_any
 }
 
 fn count_braces(s: &str) -> i32 {

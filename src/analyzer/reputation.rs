@@ -55,20 +55,20 @@ pub fn analyze_reputation(info: &AurPackageInfo) -> Vec<Finding> {
         });
     }
 
-    // 3. Prebuilt -bin package with low trust
-    if info.name.ends_with("-bin") && info.num_votes < 10 {
+    // 3. Prebuilt -bin package with very low trust (informational advisory)
+    if info.name.ends_with("-bin") && info.num_votes < 5 {
         findings.push(Finding {
             rule_id: "AS304".to_string(),
-            severity: Severity::Medium,
+            severity: Severity::Low,
             category: Category::Reputation,
             title_tr: "Düşük oylu önceden derlenmiş (-bin) paket".to_string(),
             title_en: "Low-vote precompiled (-bin) package".to_string(),
-            explanation_tr: "-bin paketleri kaynak koddan derlenmez, doğrudan hazır ikili dosyaları kurar. Düşük topluluk oyuyla birleştiğinde kaynak URL'sinin resmi olduğundan emin olmak kritiktir.".to_string(),
-            explanation_en: "-bin packages install precompiled binaries rather than building from source. With few votes, verifying the upstream source URL is critical.".to_string(),
+            explanation_tr: "-bin paketleri kaynak koddan derlenmez, doğrudan hazır ikili dosyaları kurar. Düşük topluluk oyuyla birleştiğinde kaynak URL'sinin resmi olduğundan emin olmak faydalıdır.".to_string(),
+            explanation_en: "-bin packages install precompiled binaries rather than building from source. With few votes, verifying the upstream source URL is recommended.".to_string(),
             file: None,
             line: None,
             snippet: None,
-            points: 12,
+            points: 6,
         });
     }
 
@@ -89,7 +89,7 @@ pub fn analyze_reputation(info: &AurPackageInfo) -> Vec<Finding> {
         });
     }
 
-    // 5. Typosquatting check against curated popular Arch/CachyOS/AUR packages
+    // 5. Typosquatting check against curated popular Arch/AUR packages
     if let Some((similar, dist)) = detect_typosquatting(&info.name, info.num_votes) {
         findings.push(Finding {
             rule_id: "AS306".to_string(),
@@ -115,6 +115,40 @@ pub fn analyze_reputation(info: &AurPackageInfo) -> Vec<Finding> {
     findings
 }
 
+fn strip_aur_suffix(name: &str) -> &str {
+    const SUFFIXES: &[&str] = &[
+        "-wayland-bin",
+        "-wayland",
+        "-x11",
+        "-appimage",
+        "-nightly",
+        "-beta",
+        "-alpha",
+        "-rc",
+        "-git",
+        "-bin",
+        "-hg",
+        "-svn",
+    ];
+    let mut cur = name;
+    loop {
+        let mut stripped_any = false;
+        for suf in SUFFIXES {
+            if let Some(prefix) = cur.strip_suffix(suf) {
+                if !prefix.is_empty() {
+                    cur = prefix;
+                    stripped_any = true;
+                    break;
+                }
+            }
+        }
+        if !stripped_any {
+            break;
+        }
+    }
+    cur
+}
+
 pub fn detect_typosquatting(pkg_name: &str, num_votes: u64) -> Option<(&'static str, usize)> {
     // High-vote packages are established community packages, not typosquats.
     if num_votes >= 25 {
@@ -125,24 +159,48 @@ pub fn detect_typosquatting(pkg_name: &str, num_votes: u64) -> Option<(&'static 
         return None;
     }
 
-    // Ignore legitimate standard suffixes of a known popular package (e.g., foo-git, foo-bin)
-    let stripped = normalized
-        .trim_end_matches("-git")
-        .trim_end_matches("-bin")
-        .trim_end_matches("-nightly")
-        .trim_end_matches("-beta");
-    if POPULAR_PACKAGES.iter().any(|&p| {
-        let p_base = p.trim_end_matches("-bin").trim_end_matches("-git");
-        p == stripped || p_base == stripped
-    }) {
+    // Ignore legitimate standard suffixes of a known popular package (e.g., zed-bin, foo-git)
+    let stripped = strip_aur_suffix(&normalized);
+    if POPULAR_PACKAGES
+        .iter()
+        .any(|&p| p == stripped || strip_aur_suffix(p) == stripped)
+    {
         return None;
     }
 
+    let stripped_len = stripped.chars().count();
     let mut best: Option<(&'static str, usize)> = None;
+
     for &popular in POPULAR_PACKAGES {
-        let dist = levenshtein(&normalized, popular);
-        let threshold = if popular.len() <= 4 { 1 } else { 2 };
-        if dist >= 1 && dist <= threshold {
+        // 1. Compare suffix-stripped root names so shared `-bin`/`-git` suffixes cannot inflate
+        //    length and trigger false positives on short distinct words (e.g. `trae` vs `brave`).
+        let p_base = strip_aur_suffix(popular);
+        let p_len = p_base.chars().count();
+        let min_len = stripped_len.min(p_len);
+        let max_len = stripped_len.max(p_len);
+
+        let mut candidate_dist: Option<usize> = None;
+        if min_len >= 3 {
+            let dist = levenshtein(stripped, p_base);
+            let matched = if min_len <= 5 {
+                dist == 1
+            } else {
+                dist == 1 || (dist == 2 && (1.0 - (dist as f64 / max_len as f64)) >= 0.75)
+            };
+            if matched {
+                candidate_dist = Some(dist);
+            }
+        }
+
+        // 2. Also catch 1-edit suffix typos when pkg_name has no recognized suffix (e.g. `brave-bni`)
+        if candidate_dist.is_none() && stripped == normalized && normalized.len() >= 6 {
+            let raw_dist = levenshtein(&normalized, popular);
+            if raw_dist == 1 {
+                candidate_dist = Some(1);
+            }
+        }
+
+        if let Some(dist) = candidate_dist {
             if best.map(|(_, d)| dist < d).unwrap_or(true) {
                 best = Some((popular, dist));
             }
@@ -151,25 +209,38 @@ pub fn detect_typosquatting(pkg_name: &str, num_votes: u64) -> Option<(&'static 
     best
 }
 
+/// Optimal String Alignment (Damerau-Levenshtein) edit distance:
+/// insertion, deletion, substitution, or adjacent-character transposition each cost 1.
 fn levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
     let m = a_chars.len();
     let n = b_chars.len();
 
-    let mut prev: Vec<usize> = (0..=n).collect();
-    let mut curr = vec![0; n + 1];
-
-    for i in 1..=m {
-        curr[0] = i;
-        for j in 1..=n {
-            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            curr[j] = (prev[j] + 1)
-                .min(curr[j - 1] + 1)
-                .min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
+    let mut d = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in d.iter_mut().enumerate().take(m + 1) {
+        row[0] = i;
+    }
+    for j in 0..=n {
+        d[0][j] = j;
     }
 
-    prev[n]
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            let mut val = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1
+                && j > 1
+                && a_chars[i - 1] == b_chars[j - 2]
+                && a_chars[i - 2] == b_chars[j - 1]
+            {
+                val = val.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = val;
+        }
+    }
+
+    d[m][n]
 }

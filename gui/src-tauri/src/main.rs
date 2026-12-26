@@ -418,6 +418,15 @@ fn save_settings_cmd(
 }
 
 #[tauri::command]
+fn trust_file_cmd(file_path: String) -> Result<aurshield::settings::TrustedFileEntry, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("Dosya yolu boş olamaz.".to_string());
+    }
+    aurshield::settings::trust_local_file(Path::new(trimmed))
+}
+
+#[tauri::command]
 fn get_autoscan_status_cmd() -> aurshield::integration::autostart::AutoScanStatus {
     let s = aurshield::settings::AppSettings::load();
     aurshield::integration::autostart::get_auto_scan_status(s.auto_scan_interval_hours)
@@ -878,6 +887,7 @@ fn main() {
             cancel_antivirus_scan_cmd,
             get_settings_cmd,
             save_settings_cmd,
+            trust_file_cmd,
             get_autoscan_status_cmd,
             list_quarantine_cmd,
             quarantine_file_cmd,

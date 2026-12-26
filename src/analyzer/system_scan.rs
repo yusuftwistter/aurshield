@@ -597,7 +597,7 @@ fn scan_installed_apps(state: &mut ScanState) {
                             }
                             let rep_findings = analyze_reputation(&info);
                             for mut f in rep_findings {
-                                if f.severity >= Severity::Medium {
+                                if f.severity >= Severity::Medium || f.rule_id == "AS304" {
                                     f.file = Some(format!("AUR: {}", info.name));
                                     if !state.settings.typosquatting_protection
                                         && f.category == Category::Typosquatting
@@ -717,6 +717,26 @@ fn scan_installed_apps(state: &mut ScanState) {
     }
 }
 
+/// Returns `true` when `path` is inside an Arch AUR helper or app-store build cache
+/// (`paru`, `yay`, Pamac, Pikaur, Octopi, Bauh, Trizen, Aura).
+pub fn is_aur_store_cache_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.contains("/.cache/paru/clone")
+        || s.contains("/.cache/yay")
+        || s.contains("/pamac-build")
+        || s.contains("/.cache/pamac")
+        || s.contains("/.cache/pikaur")
+        || s.contains("/var/cache/pikaur")
+        || s.contains("/.cache/octopi")
+        || s.contains("/tmp/octopi-")
+        || s.contains("/tmp/yaourt-tmp-")
+        || s.contains("/.cache/bauh")
+        || s.contains("/tmp/bauh-")
+        || s.contains("/tmp/trizen-")
+        || s.contains("/.cache/aura")
+        || s.contains("/var/cache/aura")
+}
+
 fn walk_and_scan(state: &mut ScanState, dir: &Path, depth: usize) {
     walk_and_scan_with_limit(state, dir, depth, MAX_WALK_DEPTH);
 }
@@ -733,6 +753,7 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let in_aur_cache = is_aur_store_cache_dir(dir);
 
     for entry in entries.flatten() {
         if state.is_cancelled() || state.files_scanned >= MAX_FILES_PER_WALK {
@@ -756,6 +777,25 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if matches!(name, ".git" | "node_modules" | "target" | ".cargo" | ".rustup")
                     || name.starts_with(".mount_")
+                {
+                    continue;
+                }
+                // Inside AUR helper / store build caches (e.g. ~/.cache/paru/clone/<pkg>/),
+                // keep scanning top-level PKGBUILD, .install, local patches/scripts, and built
+                // .pkg.tar.zst archives while skipping massive intermediate makepkg build trees.
+                if in_aur_cache
+                    && matches!(
+                        name,
+                        "src"
+                            | "pkg"
+                            | "_go_build"
+                            | "build"
+                            | "CMakeFiles"
+                            | "__pycache__"
+                            | ".venv"
+                            | "venv"
+                            | ".gradle"
+                    )
                 {
                     continue;
                 }
@@ -793,11 +833,23 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     let start_idx = state.findings.len();
 
     // 0. Embedded offline SHA-256 signature DB check (EICAR + MalwareBazaar feed, zero ClamAV needed)
+    let mut file_sha256: Option<String> = None;
     if size <= 32 * 1024 * 1024 {
         if let Ok(hash) = crate::analyzer::threat_intel::sha256_file(path) {
             if let Some(hit) = crate::analyzer::sig_db::check_file_hash_local(&display_path, &hash)
             {
                 state.findings.push(hit);
+            }
+            file_sha256 = Some(hash);
+        }
+    }
+
+    // Honor SHA-256 pinned user-trusted files ONLY when exact malware DB (SIG001) did not hit.
+    // Modifying even 1 byte changes the SHA-256 and automatically resumes full scanning.
+    if state.findings.len() == start_idx {
+        if let Some(ref hash) = file_sha256 {
+            if state.settings.is_file_trusted(path, hash) {
+                return;
             }
         }
     }

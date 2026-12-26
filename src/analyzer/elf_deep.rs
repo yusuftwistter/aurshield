@@ -106,8 +106,12 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
 
     // 4. Fileless in-memory execution (`memfd_create` paired with `fexecve` or `execveat`).
     // Note: Wayland/Chromium/Electron/Qt/Rust apps legitimately use `memfd_create` + `/proc/self/fd/`
-    // for shared memory buffers, so `/proc/self/fd/` alone must NOT trigger a fileless malware alert.
-    if contains(b"memfd_create") && (contains(b"fexecve") || contains(b"execveat")) {
+    // for shared memory buffers, and known container/sandbox runtimes (snap-seccomp, bwrap, runc)
+    // legitimately combine memfd/exec primitives outside temp drop zones.
+    if contains(b"memfd_create")
+        && (contains(b"fexecve") || contains(b"execveat"))
+        && !is_legitimate_sandbox_binary(display_path)
+    {
         findings.push(Finding {
             rule_id: "ELF004".to_string(),
             severity: Severity::High,
@@ -231,4 +235,40 @@ fn is_suspicious_public_ipv4(ip: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Returns `true` for well-known Linux sandbox, seccomp, and container runtime binaries
+/// located outside untrusted writable temp directories (`/tmp`, `/var/tmp`, `/dev/shm`).
+/// Used strictly to avoid false positives on `ELF004` / `YARA005` (`memfd_create` + `fexecve`/`execveat`);
+/// exact SHA-256 malware signatures, rootkits, and cryptominer rules are NEVER bypassed.
+pub fn is_legitimate_sandbox_binary(display_path: &str) -> bool {
+    let trimmed = display_path.trim();
+    if trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+    {
+        return false;
+    }
+    let Some(fname) = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        fname.to_ascii_lowercase().as_str(),
+        "snap-seccomp"
+            | "snap-confine"
+            | "snap-exec"
+            | "bwrap"
+            | "flatpak-bwrap"
+            | "runc"
+            | "crun"
+            | "youki"
+            | "conmon"
+            | "firejail"
+            | "podman"
+            | "containerd-shim"
+            | "containerd-shim-runc-v2"
+    )
 }

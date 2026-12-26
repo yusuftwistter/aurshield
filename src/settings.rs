@@ -8,6 +8,14 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrustedFileEntry {
+    pub path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub added_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -32,6 +40,8 @@ pub struct AppSettings {
     pub block_threshold: String, // "medium" | "high" | "critical"
     pub language: String,        // "tr" | "en"
     pub trusted_packages: Vec<String>,
+    #[serde(default)]
+    pub trusted_files: Vec<TrustedFileEntry>,
     pub excluded_paths: Vec<String>,
 }
 
@@ -56,6 +66,7 @@ impl Default for AppSettings {
             block_threshold: "high".to_string(),
             language: "tr".to_string(),
             trusted_packages: Vec::new(),
+            trusted_files: Vec::new(),
             excluded_paths: vec![
                 "/proc".to_string(),
                 "/sys".to_string(),
@@ -72,6 +83,53 @@ impl AppSettings {
         self.trusted_packages
             .iter()
             .any(|p| p.trim().eq_ignore_ascii_case(&lower))
+    }
+
+    /// Returns `true` only when `path` is pinned in `trusted_files` AND its current SHA-256
+    /// matches byte-for-byte. Any modification to the file automatically invalidates trust.
+    pub fn is_file_trusted(&self, path: &std::path::Path, sha256_hex: &str) -> bool {
+        if self.trusted_files.is_empty() {
+            return false;
+        }
+        let lower_hash = sha256_hex.trim().to_ascii_lowercase();
+        let display = path.to_string_lossy();
+        let canonical = fs::canonicalize(path).ok();
+        self.trusted_files.iter().any(|entry| {
+            if !entry.sha256.eq_ignore_ascii_case(&lower_hash) {
+                return false;
+            }
+            if entry.path == display.as_ref() {
+                return true;
+            }
+            if let Some(ref canon) = canonical {
+                if entry.path == canon.to_string_lossy().as_ref() {
+                    return true;
+                }
+                if let Ok(entry_canon) = fs::canonicalize(&entry.path) {
+                    return &entry_canon == canon;
+                }
+            }
+            false
+        })
+    }
+
+    pub fn trust_file_with_hash(
+        &mut self,
+        path: &std::path::Path,
+        sha256_hex: &str,
+        added_at: String,
+    ) -> TrustedFileEntry {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path_str = canonical.display().to_string();
+        let lower_hash = sha256_hex.trim().to_ascii_lowercase();
+        self.trusted_files.retain(|e| e.path != path_str);
+        let entry = TrustedFileEntry {
+            path: path_str,
+            sha256: lower_hash,
+            added_at,
+        };
+        self.trusted_files.push(entry.clone());
+        entry
     }
 }
 
@@ -122,4 +180,32 @@ impl AppSettings {
         fs::write(&tmp, json)?;
         fs::rename(&tmp, target)
     }
+}
+
+/// Computes the SHA-256 digest of a local file, refuses known exact malware hashes (`SIG001`),
+/// and persists a SHA-256-pinned trust entry in `AppSettings`. Modifying even 1 byte later
+/// automatically invalidates the pinned digest and resumes full scanning.
+pub fn trust_local_file(path: &std::path::Path) -> Result<TrustedFileEntry, String> {
+    if !path.is_file() {
+        return Err(format!("Dosya bulunamadı: {}", path.display()));
+    }
+    let sha256 = crate::analyzer::threat_intel::sha256_file(path)
+        .map_err(|e| format!("Dosya SHA-256 özeti okunamadı: {e}"))?;
+    if crate::analyzer::sig_db::check_file_hash_local(&path.display().to_string(), &sha256).is_some()
+    {
+        return Err(
+            "Bu dosya yerel imza veritabanında kesin zararlı yazılım (SIG001) olarak kayıtlı olduğu için güven listesine eklenemez."
+                .to_string(),
+        );
+    }
+    let mut settings = AppSettings::load();
+    let entry = settings.trust_file_with_hash(
+        path,
+        &sha256,
+        chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
+    );
+    settings
+        .save()
+        .map_err(|e| format!("Güvenilen dosya ayarı kaydedilemedi: {e}"))?;
+    Ok(entry)
 }
