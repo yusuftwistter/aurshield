@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Aşamasında (`v0.1.2`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (26/26) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+> **Beta Aşamasında (`v0.1.3`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (27/27) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
 >
 > * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
 > * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
@@ -157,9 +157,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.1.2-x86_64.AppImage
-  ./AurShield-0.1.2-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.2-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.1.3-x86_64.AppImage
+  ./AurShield-0.1.3-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.1.3-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -167,14 +167,14 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.1.2-x86_64-linux.tar.gz
-  cd aurshield-0.1.2-x86_64-linux
+  tar -xzf aurshield-0.1.3-x86_64-linux.tar.gz
+  cd aurshield-0.1.3-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.2-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.1.3-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
-### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Yayını Sonrası)*
-Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) kaydı tamamlandığında doğrudan aşağıdaki komutlarla kurulabilecektir:
+### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Kayıtları Açılınca)*
+Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) yeni hesap kayıtları Arch Linux ekibi tarafından geçici olarak durdurulduğu için AUR yayını kayıtlar açılır açılmaz yapılacaktır:
 
 ```bash
 # En hızlı — derlemesiz hazır ikili (Önerilen):
@@ -187,7 +187,7 @@ paru -S aurshield
 # veya
 yay -S aurshield
 ```
-> **Not:** Paket henüz `aur.archlinux.org` sunucusuna yüklenmediği için şu an hemen kurmak üzere **Yöntem 1** veya **Yöntem 3 (`makepkg`)** kullanabilirsiniz. Bakımcılar için AUR yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
+> **Not:** Şu an hemen kurmak için **Yöntem 1** veya **Yöntem 3 (`makepkg`)** kullanabilirsiniz. Bakımcılar için AUR yayınlama rehberi: [`packaging/aur/AUR_PUBLISH.md`](packaging/aur/AUR_PUBLISH.md).
 
 ### Yöntem 3: Arch `PKGBUILD` ile Yerel Kurulum (`makepkg`)
 Arch Linux üzerinde `makepkg` ile 3 farklı paket seçeneğinden dilediğinizi doğrudan kurabilirsiniz (`sudo pacman -S --needed base-devel git` kurulu olmalıdır):
@@ -228,7 +228,7 @@ cargo build --release --workspace
 sudo install -Dm755 target/release/aurshield /usr/local/bin/aurshield
 sudo install -Dm755 target/release/aurshield-gui /usr/local/bin/aurshield-gui
 sudo install -Dm644 rules/arch_linux_threats.yar /usr/share/aurshield/rules/arch_linux_threats.yar
-sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/aurshield.desktop
+sudo install -Dm644 packaging/aurshield.desktop /usr/share/applications/org.aurshield.desktop.desktop
 sudo install -Dm644 gui/src-tauri/icons/icon.png /usr/share/icons/hicolor/128x128/apps/aurshield.png
 ```
 
@@ -343,7 +343,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 ## Geliştirme ve Testler
 
 ```bash
-# Tüm güvenlik testlerini çalıştır (26 entegrasyon testi)
+# Tüm güvenlik testlerini çalıştır (27 entegrasyon testi)
 cargo test --workspace
 
 # Masaüstü uygulamasını geliştirme modunda çalıştır

@@ -36,12 +36,14 @@ if [[ -f "$SCRIPT_DIR/bin/aurshield-gui" ]]; then
 fi
 
 if [[ -f "$SCRIPT_DIR/packaging/aurshield.desktop" ]]; then
-  install -Dm644 "$SCRIPT_DIR/packaging/aurshield.desktop" /usr/share/applications/aurshield.desktop
-  echo "  ✓ /usr/share/applications/aurshield.desktop"
+  rm -f /usr/share/applications/aurshield.desktop
+  install -Dm644 "$SCRIPT_DIR/packaging/aurshield.desktop" /usr/share/applications/org.aurshield.desktop.desktop
+  echo "  ✓ /usr/share/applications/org.aurshield.desktop.desktop"
 fi
 
 if [[ -f "$SCRIPT_DIR/icon.png" ]]; then
   install -Dm644 "$SCRIPT_DIR/icon.png" /usr/share/icons/hicolor/128x128/apps/aurshield.png
+  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
   echo "  ✓ /usr/share/icons/hicolor/128x128/apps/aurshield.png"
 fi
 

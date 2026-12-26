@@ -740,6 +740,27 @@ fn pacman_hook_builder_uses_exact_binary_path_and_validates_threshold() {
     assert!(!resolved.starts_with("/tmp/.mount_"));
 }
 
+#[test]
+fn tray_autostart_desktop_entry_and_settings_defaults() {
+    use aurshield::integration::autostart::build_tray_autostart_desktop;
+    use aurshield::settings::AppSettings;
+
+    let entry = build_tray_autostart_desktop("/usr/bin/aurshield-gui");
+    assert!(entry.contains("Exec=/usr/bin/aurshield-gui --minimized"));
+    assert!(entry.contains("Icon=aurshield"));
+    assert!(entry.contains("StartupWMClass=org.aurshield.desktop"));
+    assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
+
+    let defaults = AppSettings::default();
+    assert!(defaults.start_in_tray_on_boot);
+    assert!(defaults.minimize_to_tray_on_close);
+
+    // Older config.json without the new tray fields must deserialize cleanly with true defaults
+    let legacy: AppSettings = serde_json::from_str(r#"{"language":"tr"}"#).unwrap();
+    assert!(legacy.start_in_tray_on_boot);
+    assert!(legacy.minimize_to_tray_on_close);
+}
+
 
 
 

@@ -5,10 +5,13 @@ let selectedAvMode = 'quick';
 let lastScan = null;
 let lastAvReport = null;
 let lastCustomReport = null;
+let lastHookInstalled = false;
 let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
   auto_scan_interval_hours: 24,
+  start_in_tray_on_boot: true,
+  minimize_to_tray_on_close: true,
   auto_update_signatures: true,
   official_pkg_fp_shield: true,
   notifications_enabled: true,
@@ -112,10 +115,25 @@ const I18N = {
     settingsTitle: 'Koruma & Otomatik Tarama Ayarları',
     settingsSubtitle: "Otomatik arka plan taramasını açıp kapatın ve AurShield'in koruma modüllerini özelleştirin.",
     saveSettingsBtn: 'Ayarları Kaydet ve Uygula',
+    setTrayAutostart: 'Bilgisayar Açılışında Arka Planda Gizli Başlat (Sistem Tepsisi)',
+    setTrayAutostartDesc: 'Oturum açıldığında AurShield pencere açmadan sağ alttaki sistem tepsisinde otomatik olarak başlar.',
+    setMinimizeTray: 'Pencere Kapatılınca Arka Planda Çalışmaya Devam Et',
+    setMinimizeTrayDesc: 'Pencereyi kapattığınızda (X) uygulama kapanmaz, sistem tepsisinde gizli olarak çalışmaya devam eder.',
     setAutoBg: 'Otomatik Arka Plan Virüs Taraması',
     setAutoBgDesc: 'Bilgisayarınız açıldığında ve seçtiğiniz aralıklarla sisteminizi (systemd zamanlayıcı ile) otomatik tarar.',
     setInterval: 'Otomatik Tarama Sıklığı',
     setIntervalDesc: 'Otomatik tarama açıkken ne sıklıkla çalıştırılsın?',
+    setNotify: 'Masaüstü Güvenlik Bildirimleri',
+    setNotifyDesc: 'Arka plan taraması veya kurulum kalkanı tehdit yakaladığında anlık KDE/GNOME/Wayland bildirimi gösterir.',
+    testNotifyBtn: 'Test Et',
+    pkexecInstallBtn: 'Tek Tıkla Kur',
+    pkexecRemoveBtn: 'Kaldır',
+    whitelistTitle: 'Güvenilen Uygulamalar & Hariç Tutulan Klasörler',
+    whitelistDesc: 'Kendi yazdığınız betikler veya güvendiğiniz uygulamalar yanlış alarm veriyorsa buradan istisna ekleyebilirsiniz.',
+    trustedPkgsLabel: 'Güvenilen Paketler',
+    excludedPathsLabel: 'Taramadan Hariç Tutulan Klasörler',
+    addBtn: 'Ekle',
+    trustAppBtn: 'Bu Uygulamaya Güven',
     setAutoInstall: 'Otomatik Kurulum Kalkanı (Pacman Hook)',
     setAutoInstallDesc: 'pacman, paru, yay, Pamac, Octopi, Bauh ve tüm Arch uygulama mağazası kurulumlarını otomatik korur.',
     setTypo: 'Sahte / Taklit Uygulama Koruması',
@@ -243,6 +261,10 @@ const I18N = {
     settingsTitle: 'Protection & Auto-Scan Settings',
     settingsSubtitle: 'Turn background automatic scanning on/off and customize protection modules.',
     saveSettingsBtn: 'Save & Apply Settings',
+    setTrayAutostart: 'Start Hidden in System Tray at Login',
+    setTrayAutostartDesc: 'Automatically launches AurShield silently in the system tray whenever you sign in.',
+    setMinimizeTray: 'Keep Running in System Tray on Close',
+    setMinimizeTrayDesc: 'Clicking the window close button (X) hides AurShield to the system tray instead of exiting.',
     setAutoBg: 'Automatic Background Virus Scan',
     setAutoBgDesc: 'Automatically scans your system on boot and at your chosen interval via systemd user timer.',
     setInterval: 'Auto-Scan Frequency',
@@ -778,8 +800,14 @@ function syncSettingsForm(s) {
     trusted_packages: [],
     excluded_paths: ['/proc', '/sys', '/dev', '/run'],
     notifications_enabled: true,
+    start_in_tray_on_boot: true,
+    minimize_to_tray_on_close: true,
     ...s
   };
+  const trayBootEl = document.getElementById('opt-tray-autostart');
+  if (trayBootEl) trayBootEl.checked = currentSettings.start_in_tray_on_boot !== false;
+  const minTrayEl = document.getElementById('opt-minimize-tray');
+  if (minTrayEl) minTrayEl.checked = currentSettings.minimize_to_tray_on_close !== false;
   document.getElementById('opt-auto-bg').checked = Boolean(currentSettings.auto_scan_background);
   document.getElementById('opt-interval').value = String(currentSettings.auto_scan_interval_hours || 24);
   const autoUpdEl = document.getElementById('opt-auto-update-db');
@@ -817,6 +845,8 @@ async function persistCurrentSettings(showMessage = true) {
   if (!invoke) return;
   const updated = {
     ...currentSettings,
+    start_in_tray_on_boot: document.getElementById('opt-tray-autostart')?.checked ?? true,
+    minimize_to_tray_on_close: document.getElementById('opt-minimize-tray')?.checked ?? true,
     auto_scan_background: document.getElementById('opt-auto-bg').checked,
     auto_scan_interval_hours: Number(document.getElementById('opt-interval').value),
     auto_update_signatures: document.getElementById('opt-auto-update-db')?.checked ?? true,
@@ -913,6 +943,24 @@ document.getElementById('pkexec-remove-hook-btn')?.addEventListener('click', asy
   }
 });
 
+function renderSidebarHookStatus() {
+  const dot = document.getElementById('sidebar-dot');
+  const titleEl = document.getElementById('sidebar-status-title');
+  const kpiHook = document.getElementById('kpi-hook-val');
+  if (!dot || !titleEl || !kpiHook) return;
+  if (lastHookInstalled) {
+    dot.classList.remove('warn');
+    titleEl.textContent = t('protectedTitle');
+    kpiHook.textContent = lang === 'tr' ? 'Açık' : 'Active';
+    kpiHook.style.color = 'var(--success)';
+  } else {
+    dot.classList.add('warn');
+    titleEl.textContent = t('unprotectedTitle');
+    kpiHook.textContent = lang === 'tr' ? 'Kurulmadı' : 'Inactive';
+    kpiHook.style.color = 'var(--warning)';
+  }
+}
+
 // Translations & Event Bindings
 function applyTranslations() {
   document.documentElement.lang = lang;
@@ -921,6 +969,7 @@ function applyTranslations() {
     if (I18N[lang][k]) el.textContent = I18N[lang][k];
   });
   document.getElementById('lang-btn').textContent = lang === 'tr' ? 'TR / EN' : 'EN / TR';
+  renderSidebarHookStatus();
   if (lastScan) renderScanResult(lastScan);
   if (lastAvReport) renderAvReport(lastAvReport);
   if (lastCustomReport) renderPlainReasons(document.getElementById('custom-findings'), lastCustomReport.findings, false);
@@ -1088,7 +1137,10 @@ async function init() {
       const sig = status.sig_db_status;
       if (sig) {
         const totalIocs = (sig.hash_count || 0) + (sig.bad_ip_count || 0) + (sig.bad_domain_count || 0);
-        engineBadges.push(`<span class="badge badge-safe">✓ ${lang === 'tr' ? 'İmza DB' : 'Sig DB'} (${totalIocs})</span>`);
+        const label = totalIocs <= 1 && !bgDbSyncDone && savedSettings.auto_update_signatures !== false
+          ? (lang === 'tr' ? 'İmza DB (Güncelleniyor...)' : 'Sig DB (Updating...)')
+          : `${lang === 'tr' ? 'İmza DB' : 'Sig DB'} (${totalIocs.toLocaleString()})`;
+        engineBadges.push(`<span class="badge badge-safe">✓ ${label}</span>`);
       }
       if (status.yara_rule_count) {
         engineBadges.push(`<span class="badge badge-info">YARA (${status.yara_rule_count})</span>`);
@@ -1108,8 +1160,8 @@ async function init() {
     if (clamDesc && status.sig_db_status) {
       const s = status.sig_db_status;
       const builtInMsg = lang === 'tr'
-        ? `Yerleşik İmza DB: ${s.hash_count} SHA-256, ${s.bad_ip_count} C2 IP, ${s.bad_domain_count} zararlı alan adı${s.last_updated ? ` (Güncelleme: ${s.last_updated})` : ' (İlk güncelleme için butona tıklayın)'}.`
-        : `Built-in Sig DB: ${s.hash_count} SHA-256, ${s.bad_ip_count} C2 IPs, ${s.bad_domain_count} bad domains${s.last_updated ? ` (Updated: ${s.last_updated})` : ''}.`;
+        ? `Yerleşik İmza DB: ${s.hash_count.toLocaleString()} SHA-256, ${s.bad_ip_count.toLocaleString()} C2 IP, ${s.bad_domain_count.toLocaleString()} zararlı alan adı${s.last_updated ? ` (Güncelleme: ${s.last_updated})` : ' (Arka planda güncelleniyor...)'}.`
+        : `Built-in Sig DB: ${s.hash_count.toLocaleString()} SHA-256, ${s.bad_ip_count.toLocaleString()} C2 IPs, ${s.bad_domain_count.toLocaleString()} bad domains${s.last_updated ? ` (Updated: ${s.last_updated})` : ''}.`;
       const clamExtra = status.clamav_status?.installed
         ? ` · ClamAV: ${status.clamav_status.message}`
         : (lang === 'tr' ? ' · Ek yazılım gerekmez (ClamAV isteğe bağlı).' : ' · Zero extra packages required (ClamAV optional).');
@@ -1122,24 +1174,20 @@ async function init() {
         : `Active engine: ${status.sandbox_backend} — builds AUR packages offline with isolated $HOME (no extra package required).`;
     }
 
-    const dot = document.getElementById('sidebar-dot');
-    const kpiHook = document.getElementById('kpi-hook-val');
-    if (status.hook_installed) {
-      dot.classList.remove('warn');
-      document.getElementById('sidebar-status-title').textContent = t('protectedTitle');
-      kpiHook.textContent = lang === 'tr' ? 'Açık' : 'Active';
-      kpiHook.style.color = 'var(--success)';
-    } else {
-      dot.classList.add('warn');
-      document.getElementById('sidebar-status-title').textContent = t('unprotectedTitle');
-      kpiHook.textContent = lang === 'tr' ? 'Kurulmadı' : 'Inactive';
-      kpiHook.style.color = 'var(--warning)';
-    }
+    lastHookInstalled = Boolean(status.hook_installed);
+    renderSidebarHookStatus();
     await refreshHookPreview();
     await refreshVaultAndHistory();
   } catch (err) {
     showToast(`${err}`);
   }
 }
+
+let bgDbSyncDone = false;
+
+window.__TAURI__?.event?.listen?.('sig-db-updated', () => {
+  bgDbSyncDone = true;
+  init();
+});
 
 init();

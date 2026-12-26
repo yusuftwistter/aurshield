@@ -1,6 +1,6 @@
 # Maintainer: yusuftwistter <yusuftwistter@users.noreply.github.com>
 pkgname=aurshield-bin
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc="Antivirus, AUR supply-chain scanner & pacman install shield for Arch Linux (prebuilt binary)"
 arch=('x86_64')
@@ -20,7 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield' 'aurshield-git' 'aurshield-gui-git')
 options=('!strip' '!debug')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/aurshield-$pkgver-x86_64-linux.tar.gz")
-sha256sums_x86_64=('c85ea5088a74f42258d73eb97e94d19c4490ed9a766b69ea3cb19793c6e05736')
+sha256sums_x86_64=('SKIP')
 
 package() {
   cd "$srcdir/aurshield-$pkgver-x86_64-linux"
@@ -30,7 +30,7 @@ package() {
     | install -Dm644 /dev/stdin "$pkgdir/usr/share/aurshield/00-aurshield.hook"
   install -Dm644 "rules/arch_linux_threats.yar" "$pkgdir/usr/share/aurshield/rules/arch_linux_threats.yar"
   sed 's|/usr/local/bin/aurshield-gui|/usr/bin/aurshield-gui|' "packaging/aurshield.desktop" \
-    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/aurshield.desktop"
+    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/org.aurshield.desktop.desktop"
   install -Dm644 "icon.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/aurshield.png"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"

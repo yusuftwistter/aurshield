@@ -357,6 +357,9 @@ fn save_settings_cmd(
     settings
         .save()
         .map_err(|e| format!("Ayarlar kaydedilemedi: {e}"))?;
+    let _ = aurshield::integration::autostart::configure_tray_autostart(
+        settings.start_in_tray_on_boot,
+    );
     aurshield::integration::autostart::configure_auto_scan(
         settings.auto_scan_background,
         settings.auto_scan_interval_hours,
@@ -493,13 +496,93 @@ fn build_simple_diff(old_text: &str, new_text: &str) -> Vec<DiffLineDto> {
     out
 }
 
-fn main() {
-    use tauri::menu::{Menu, MenuItem};
-    use tauri::tray::TrayIconBuilder;
+#[cfg(unix)]
+fn single_instance_socket_path() -> std::path::PathBuf {
+    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !runtime_dir.trim().is_empty() {
+            return std::path::PathBuf::from(runtime_dir).join("aurshield-gui.sock");
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+    std::path::PathBuf::from(format!("/tmp/aurshield-gui-{user}.sock"))
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn main() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tauri::{Emitter, Manager, WindowEvent};
+
+    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
+
+    // Single-instance check: if AurShield is already running in the tray, wake it instead of spawning a duplicate
+    #[cfg(unix)]
+    let socket_path = single_instance_socket_path();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        if let Ok(mut stream) = UnixStream::connect(&socket_path) {
+            if !start_minimized {
+                let _ = stream.write_all(b"SHOW\n");
+            }
+            return;
+        }
+        let _ = fs::remove_file(&socket_path);
+    }
+
+    let tray_hint_sent = Arc::new(AtomicBool::new(false));
+    let tray_hint_for_close = Arc::clone(&tray_hint_sent);
+    #[cfg(unix)]
+    let socket_for_setup = socket_path.clone();
+    #[cfg(unix)]
+    let socket_for_quit = socket_path.clone();
 
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
+            // Single-instance listener so launching AurShield from the desktop menu pops open the tray window
+            #[cfg(unix)]
+            {
+                use std::io::Read;
+                use std::os::unix::net::UnixListener;
+                if let Ok(listener) = UnixListener::bind(&socket_for_setup) {
+                    let handle = app.handle().clone();
+                    std::thread::spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            let mut s = stream;
+                            let mut buf = [0u8; 32];
+                            let n = s.read(&mut buf).unwrap_or(0);
+                            if std::str::from_utf8(&buf[..n])
+                                .unwrap_or("")
+                                .contains("SHOW")
+                            {
+                                show_main_window(&handle);
+                            }
+                        }
+                    });
+                }
+            }
+
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = win.set_icon(icon.clone());
+                }
+                if !start_minimized {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+
             let show_item = MenuItem::with_id(app, "show", "AurShield'i Aç", true, None::<&str>)?;
             let quick_item = MenuItem::with_id(
                 app,
@@ -514,13 +597,26 @@ fn main() {
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
+                            let visible = win.is_visible().unwrap_or(false);
+                            if visible {
+                                let _ = win.hide();
+                            } else {
+                                show_main_window(app);
+                            }
                         }
                     }
+                })
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
                     "quick_scan" => {
                         std::thread::spawn(|| {
                             let settings = aurshield::settings::AppSettings::load();
@@ -530,7 +626,11 @@ fn main() {
                             );
                         });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        #[cfg(unix)]
+                        let _ = fs::remove_file(&socket_for_quit);
+                        app.exit(0);
+                    }
                     _ => {}
                 });
 
@@ -539,15 +639,43 @@ fn main() {
             }
             let _ = tray.build(app);
 
-            // Silent, atomic, max-once-per-24h background signature refresh (never blocks UI, never deletes files)
-            std::thread::spawn(|| {
+            // Auto-register XDG autostart on first run when enabled in settings
+            let boot_settings = aurshield::settings::AppSettings::load();
+            if boot_settings.start_in_tray_on_boot
+                && !aurshield::integration::autostart::is_tray_autostart_enabled()
+            {
+                let _ = aurshield::integration::autostart::configure_tray_autostart(true);
+            }
+
+            // Silent, atomic, max-once-per-24h background signature refresh + live UI refresh event
+            let db_handle = app.handle().clone();
+            std::thread::spawn(move || {
                 let settings = aurshield::settings::AppSettings::load();
                 if settings.auto_update_signatures {
                     let _ = aurshield::analyzer::sig_db::maybe_auto_update_if_stale(24);
                 }
+                let _ = db_handle.emit("sig-db-updated", ());
             });
 
             Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let settings = aurshield::settings::AppSettings::load();
+                if settings.minimize_to_tray_on_close {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if settings.notifications_enabled
+                        && !tray_hint_for_close.swap(true, Ordering::Relaxed)
+                    {
+                        aurshield::integration::notify::send_desktop_notification(
+                            "AurShield Arka Planda Çalışıyor",
+                            "Uygulama sistem tepsisine küçültüldü. Tamamen kapatmak için tepsi simgesine sağ tıklayıp Çıkış seçin.",
+                            false,
+                        );
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             scan_aur_package_cmd,
@@ -575,4 +703,7 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");
+
+    #[cfg(unix)]
+    let _ = fs::remove_file(&socket_path);
 }

@@ -7,7 +7,7 @@ pub fn send_desktop_notification(title: &str, body: &str, critical: bool) -> boo
     let icon = if critical {
         "dialog-warning"
     } else {
-        "security-high"
+        "aurshield"
     };
 
     Command::new("notify-send")

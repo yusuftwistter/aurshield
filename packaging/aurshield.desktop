@@ -7,4 +7,5 @@ Icon=aurshield
 Terminal=false
 Type=Application
 Categories=System;Security;Utility;
+StartupWMClass=org.aurshield.desktop
 Keywords=aur;arch;archlinux;endeavouros;manjaro;garuda;cachyos;artix;pacman;paru;yay;security;antivirus;

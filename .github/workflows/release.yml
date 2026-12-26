@@ -78,7 +78,7 @@ jobs:
           cp rules/arch_linux_threats.yar "$APPDIR/usr/share/aurshield/rules/arch_linux_threats.yar"
           cp gui/src-tauri/icons/icon.png "$APPDIR/aurshield.png"
           cp gui/src-tauri/icons/icon.png "$APPDIR/.DirIcon"
-          sed 's|Exec=.*|Exec=aurshield-gui|' packaging/aurshield.desktop > "$APPDIR/aurshield.desktop"
+          sed 's|Exec=.*|Exec=aurshield-gui|' packaging/aurshield.desktop > "$APPDIR/org.aurshield.desktop.desktop"
           cat <<'APPRUN' > "$APPDIR/AppRun"
           #!/usr/bin/env bash
           HERE="$(dirname "$(readlink -f "${0}")")"

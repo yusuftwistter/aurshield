@@ -9,6 +9,7 @@ fi
 echo "==> AurShield kaldırılıyor..."
 rm -f /usr/local/bin/aurshield
 rm -f /usr/local/bin/aurshield-gui
+rm -f /usr/share/applications/org.aurshield.desktop.desktop
 rm -f /usr/share/applications/aurshield.desktop
 rm -f /usr/share/icons/hicolor/128x128/apps/aurshield.png
 rm -f /etc/pacman.d/hooks/00-aurshield.hook

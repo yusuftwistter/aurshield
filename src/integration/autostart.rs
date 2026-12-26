@@ -131,13 +131,77 @@ pub fn get_auto_scan_status(interval_hours: u32) -> AutoScanStatus {
 }
 
 fn find_aurshield_binary() -> String {
-    for candidate in ["/usr/bin/aurshield", "/usr/local/bin/aurshield"] {
-        if PathBuf::from(candidate).exists() {
-            return candidate.to_string();
+    crate::integration::hook::resolve_aurshield_binary_path()
+}
+
+fn xdg_autostart_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("autostart");
         }
     }
-    env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(String::from))
-        .unwrap_or_else(|| "/usr/bin/aurshield".to_string())
+    env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".config/autostart"))
+        .unwrap_or_else(|_| PathBuf::from("/tmp/autostart"))
 }
+
+pub fn tray_autostart_desktop_path() -> PathBuf {
+    xdg_autostart_dir().join("org.aurshield.desktop.desktop")
+}
+
+/// Resolves a persistent `aurshield-gui` binary path (skips ephemeral AppImage `/tmp/.mount_` paths).
+pub fn resolve_aurshield_gui_binary_path() -> Option<String> {
+    for candidate in ["/usr/bin/aurshield-gui", "/usr/local/bin/aurshield-gui"] {
+        if PathBuf::from(candidate).is_file() {
+            return Some(candidate.to_string());
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let exe_str = exe.display().to_string();
+        if !exe_str.starts_with("/tmp/.mount_") {
+            if exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "aurshield-gui")
+            {
+                return Some(exe_str);
+            }
+        }
+    }
+    None
+}
+
+pub fn build_tray_autostart_desktop(gui_bin: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=AurShield\nGenericName=Arch Linux Antivirüs & AUR Kalkanı\nComment=AurShield arka plan güvenlik koruması (sistem tepsisinde gizli başlar)\nExec={gui_bin} --minimized\nIcon=aurshield\nTerminal=false\nCategories=System;Security;Utility;\nStartupWMClass=org.aurshield.desktop\nX-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\n"
+    )
+}
+
+/// Enables or disables starting `aurshield-gui --minimized` hidden in the system tray at desktop login.
+pub fn configure_tray_autostart(enabled: bool) -> Result<bool, io::Error> {
+    let path = tray_autostart_desktop_path();
+    let legacy = xdg_autostart_dir().join("aurshield.desktop");
+    if legacy.exists() {
+        let _ = fs::remove_file(&legacy);
+    }
+    if enabled {
+        let Some(gui_bin) = resolve_aurshield_gui_binary_path() else {
+            return Ok(false);
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, build_tray_autostart_desktop(&gui_bin))?;
+        Ok(true)
+    } else {
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        Ok(false)
+    }
+}
+
+pub fn is_tray_autostart_enabled() -> bool {
+    tray_autostart_desktop_path().is_file()
+}
+

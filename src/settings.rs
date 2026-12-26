@@ -4,12 +4,20 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub auto_scan_on_install: bool,
     pub auto_scan_background: bool,
     pub auto_scan_interval_hours: u32,
+    #[serde(default = "default_true")]
+    pub start_in_tray_on_boot: bool,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray_on_close: bool,
     pub auto_update_signatures: bool,
     pub official_pkg_fp_shield: bool,
     pub notifications_enabled: bool,
@@ -31,6 +39,8 @@ impl Default for AppSettings {
             auto_scan_on_install: true,
             auto_scan_background: false,
             auto_scan_interval_hours: 24,
+            start_in_tray_on_boot: true,
+            minimize_to_tray_on_close: true,
             auto_update_signatures: true,
             official_pkg_fp_shield: true,
             notifications_enabled: true,

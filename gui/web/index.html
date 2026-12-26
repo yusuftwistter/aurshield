@@ -76,12 +76,12 @@
         <div class="shield-status-card">
           <div class="status-row">
             <span id="sidebar-dot" class="pulse-dot"></span>
-            <span id="sidebar-status-title" data-i18n="protectedTitle">Koruma Aktif</span>
+            <span id="sidebar-status-title">Koruma Aktif</span>
           </div>
           <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">Arch Linux · pacman</div>
         </div>
         <div class="sidebar-meta">
-          <span>AurShield v0.1.2 (Beta)</span>
+          <span>AurShield v0.1.3 (Beta)</span>
           <button id="lang-btn" type="button" class="lang-switch" aria-label="Change language">TR / EN</button>
         </div>
       </div>
@@ -494,6 +494,22 @@ prepare() {
         <div style="height:16px"></div>
 
         <div class="card">
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setTrayAutostart">Bilgisayar Açılışında Arka Planda Gizli Başlat (Sistem Tepsisi)</h3>
+              <p class="setting-desc" data-i18n="setTrayAutostartDesc">Oturum açıldığında AurShield pencere açmadan sağ alttaki sistem tepsisinde otomatik olarak başlar.</p>
+            </div>
+            <input id="opt-tray-autostart" type="checkbox" class="toggle-pill" checked aria-label="Açılışta sistem tepsisinde başlat" />
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <h3 class="setting-title" data-i18n="setMinimizeTray">Pencere Kapatılınca Arka Planda Çalışmaya Devam Et</h3>
+              <p class="setting-desc" data-i18n="setMinimizeTrayDesc">Pencereyi kapattığınızda (X) uygulama kapanmaz, sistem tepsisinde gizli olarak çalışmaya devam eder.</p>
+            </div>
+            <input id="opt-minimize-tray" type="checkbox" class="toggle-pill" checked aria-label="Kapatınca sistem tepsisine küçült" />
+          </div>
+
           <div class="setting-row">
             <div>
               <h3 class="setting-title" data-i18n="setAutoBg">Otomatik Arka Plan Virüs Taraması</h3>
