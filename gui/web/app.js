@@ -126,6 +126,7 @@ const I18N = {
     scannedLocationsLabel: 'Taranan Konumlar',
     historyFindingsTitle: 'Tespit Edilen Bulgular & Tehditler',
     deleteThisRecordBtn: 'Bu Kaydı Sil',
+    rescanThisBtn: 'Bu Taramayı Tekrarla',
     clearHistoryConfirmTitle: 'Tüm Tarama Geçmişi Temizlensin mi?',
     clearHistoryConfirmBody: 'Kayıtlı tüm tarama geçmişi ve rapor kayıtları kalıcı olarak silinecektir. Karantinadaki dosyalarınız bundan etkilenmez.',
     confirmClearHistoryBtn: 'Tüm Geçmişi Temizle',
@@ -298,6 +299,7 @@ const I18N = {
     scannedLocationsLabel: 'Scanned Locations',
     historyFindingsTitle: 'Detected Findings & Threats',
     deleteThisRecordBtn: 'Delete This Record',
+    rescanThisBtn: 'Rescan Now',
     clearHistoryConfirmTitle: 'Clear All Scan History?',
     clearHistoryConfirmBody: 'All saved scan history entries and reports will be permanently removed. Your quarantined files will not be affected.',
     confirmClearHistoryBtn: 'Clear All History',
@@ -449,78 +451,294 @@ function sevBadge(sev) {
   return { cls: 'badge-info', txt: tr ? 'Bilgi' : 'Info' };
 }
 
+const ADVISORY_RULE_IDS = new Set([
+  'AS301', 'AS302', 'AS303', 'AS304', 'AS305',
+  'AV006', 'ELF005', 'ELF006', 'ELF007'
+]);
+
+function isFindingActionableThreat(f) {
+  if (!f) return false;
+  if (f.severity === 'low' || f.severity === 'info') return false;
+  if (f.category === 'reputation') return false;
+  return !ADVISORY_RULE_IDS.has(f.rule_id);
+}
+
+function classifyFindingTarget(f) {
+  const tr = lang === 'tr';
+  const raw = (f?.file || '').trim();
+  if (raw.startsWith('AUR:')) {
+    const pkg = raw.slice(4).trim();
+    return {
+      kind: 'aur',
+      pillText: tr ? 'AUR UYGULAMASI' : 'AUR PACKAGE',
+      pillClass: 'kind-aur',
+      display: pkg,
+      copyValue: pkg,
+      aurPkg: pkg,
+      filePath: null,
+      parentDir: null
+    };
+  }
+  if (raw.startsWith('Depo:') || raw === '/etc/pacman.conf') {
+    return {
+      kind: 'repo',
+      pillText: tr ? '3. PARTİ DEPO' : '3RD-PARTY REPO',
+      pillClass: 'kind-repo',
+      display: raw,
+      copyValue: '/etc/pacman.conf',
+      aurPkg: null,
+      filePath: null,
+      parentDir: null
+    };
+  }
+  if (raw.startsWith('PID ')) {
+    return {
+      kind: 'proc',
+      pillText: tr ? 'CANLI SÜREÇ' : 'LIVE PROCESS',
+      pillClass: 'kind-proc',
+      display: raw,
+      copyValue: f.snippet || raw,
+      aurPkg: null,
+      filePath: null,
+      parentDir: null
+    };
+  }
+  if (raw.startsWith('/')) {
+    const slashIdx = raw.lastIndexOf('/');
+    const parentDir = slashIdx > 0 ? raw.slice(0, slashIdx) : null;
+    return {
+      kind: 'file',
+      pillText: tr ? 'DOSYA' : 'FILE',
+      pillClass: '',
+      display: f.line ? `${raw}:${f.line}` : raw,
+      copyValue: raw,
+      aurPkg: null,
+      filePath: raw,
+      parentDir
+    };
+  }
+  return {
+    kind: 'generic',
+    pillText: tr ? 'HEDEF' : 'TARGET',
+    pillClass: '',
+    display: raw || 'AUR / PKGBUILD',
+    copyValue: raw || '',
+    aurPkg: null,
+    filePath: null,
+    parentDir: null
+  };
+}
+
 function renderPlainReasons(container, findings, allowQuarantine = false) {
+  const tr = lang === 'tr';
   if (!findings || findings.length === 0) {
     container.innerHTML = `
       <div class="reason-item" style="border-color:color-mix(in srgb, var(--success) 35%, var(--border));">
         <div class="reason-head">
-          <h5 class="reason-title" style="color:var(--success);">✓ ${lang === 'tr' ? 'Her şey temiz görünüyor' : 'Everything looks clean'}</h5>
+          <h5 class="reason-title" style="color:var(--success);">✓ ${tr ? 'Her şey temiz görünüyor' : 'Everything looks clean'}</h5>
         </div>
         <p class="reason-explain">${t('cleanSummary')}</p>
       </div>`;
     return;
   }
 
-  container.innerHTML = findings.map((f, idx) => {
-    const sb = sevBadge(f.severity);
-    const title = lang === 'tr' ? f.title_tr : f.title_en;
-    const explain = lang === 'tr' ? f.explanation_tr : f.explanation_en;
-    const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : 'AUR';
-    const isProtectedSys = f.file && ['/bin/', '/sbin/', '/lib/', '/lib64/', '/usr/bin/', '/usr/lib/', '/usr/lib32/', '/usr/share/', '/boot/', '/etc/', '/proc/', '/sys/', '/dev/', '/var/lib/pacman/'].some(p => f.file.startsWith(p));
-    const canQuarantine = allowQuarantine && f.file && f.file.startsWith('/') && !isProtectedSys;
+  const protectedPrefixes = ['/bin/', '/sbin/', '/lib/', '/lib64/', '/usr/bin/', '/usr/lib/', '/usr/lib32/', '/usr/share/', '/boot/', '/etc/', '/proc/', '/sys/', '/dev/', '/var/lib/pacman/'];
+  const threatCount = findings.filter(isFindingActionableThreat).length;
+  const warnCount = findings.length - threatCount;
+  const showToolbar = allowQuarantine && (findings.length > 1 || (threatCount > 0 && warnCount > 0));
 
-    return `
-      <article class="reason-item">
-        <div class="reason-head">
-          <h5 class="reason-title">${escapeHtml(title)}</h5>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="badge ${sb.cls}">${sb.txt}</span>
-            ${canQuarantine ? `<button type="button" class="btn btn-sm quarantine-hit-btn" data-q-idx="${idx}">${t('quarantineBtn')}</button><button type="button" class="btn btn-danger btn-sm delete-hit-btn" data-d-idx="${idx}">${t('deleteBtn')}</button>` : ''}
-          </div>
-        </div>
-        <p class="reason-explain">${escapeHtml(explain)}</p>
-        <details class="tech-drawer">
-          <summary>${t('techEvidence')} (${escapeHtml(f.rule_id)} · ${escapeHtml(loc)})</summary>
-          ${f.snippet ? `<pre class="code-box">${escapeHtml(f.snippet)}</pre>` : `<div style="font-size:12px;color:var(--muted);margin-top:6px;">${escapeHtml(loc)}</div>`}
-        </details>
-      </article>
-    `;
-  }).join('');
+  let activeFilter = 'all';
+  let searchQuery = '';
 
-  if (allowQuarantine) {
-    container.querySelectorAll('.quarantine-hit-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const idx = btn.dataset.qIdx;
-        const f = findings[Number(idx)];
-        if (!f?.file || !invoke) return;
-        try {
-          const entry = await invoke('quarantine_file_cmd', {
-            filePath: f.file,
-            reason: lang === 'tr' ? f.title_tr : f.title_en
-          });
-          btn.disabled = true;
-          btn.textContent = lang === 'tr' ? 'Karantinada ✓' : 'Quarantined ✓';
-          const delBtn = container.querySelector(`.delete-hit-btn[data-d-idx="${idx}"]`);
-          if (delBtn) delBtn.disabled = true;
-          showToast(`✓ ${entry.original_path} → Karantina (${entry.id})`);
-          refreshVaultAndHistory();
-        } catch (err) {
-          showToast(`${err}`);
+  const buildCardsHtml = () => {
+    const q = searchQuery.trim().toLowerCase();
+    const visible = findings
+      .map((f, idx) => ({ f, idx, isThreat: isFindingActionableThreat(f), target: classifyFindingTarget(f) }))
+      .filter(({ f, isThreat, target }) => {
+        if (activeFilter === 'threats' && !isThreat) return false;
+        if (activeFilter === 'warnings' && isThreat) return false;
+        if (!q) return true;
+        const hay = `${target.display} ${f.title_tr} ${f.title_en} ${f.rule_id} ${f.snippet || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+    if (visible.length === 0) {
+      return `<div class="reason-item" style="font-size:13px;color:var(--muted);">${tr ? 'Seçilen filtreye uyan bulgu yok.' : 'No findings match the active filter.'}</div>`;
+    }
+
+    return visible.map(({ f, idx, isThreat, target }) => {
+      const sb = sevBadge(f.severity);
+      const title = tr ? f.title_tr : f.title_en;
+      const explain = tr ? f.explanation_tr : f.explanation_en;
+      const isProtectedSys = target.filePath && protectedPrefixes.some(p => target.filePath.startsWith(p));
+      const canQuarantine = allowQuarantine && target.filePath && !isProtectedSys;
+      const isTrustedAur = target.aurPkg && (currentSettings.trusted_packages || []).some(p => p.toLowerCase() === target.aurPkg.toLowerCase());
+      const tierBadge = isThreat
+        ? `<span class="badge badge-danger">${tr ? 'Tehdit' : 'Threat'}</span>`
+        : `<span class="badge badge-warn">${tr ? 'Uyarı / İtibar' : 'Advisory'}</span>`;
+
+      const actionButtons = [];
+      if (allowQuarantine && target.aurPkg) {
+        actionButtons.push(`<button type="button" class="btn btn-primary btn-sm inspect-aur-hit-btn" data-pkg="${escapeHtml(target.aurPkg)}">${tr ? 'PKGBUILD İncele' : 'Inspect PKGBUILD'}</button>`);
+        actionButtons.push(`<button type="button" class="btn btn-sm trust-aur-hit-btn" data-pkg="${escapeHtml(target.aurPkg)}" ${isTrustedAur ? 'disabled' : ''}>${isTrustedAur ? (tr ? 'Güvenilenlerde ✓' : 'Trusted ✓') : (tr ? 'Güvenilenlere Ekle' : 'Trust Package')}</button>`);
+      }
+      if (canQuarantine) {
+        actionButtons.push(`<button type="button" class="btn btn-sm quarantine-hit-btn" data-q-idx="${idx}">${t('quarantineBtn')}</button>`);
+        actionButtons.push(`<button type="button" class="btn btn-danger btn-sm delete-hit-btn" data-d-idx="${idx}">${t('deleteBtn')}</button>`);
+        if (target.parentDir && target.parentDir !== '/') {
+          actionButtons.push(`<button type="button" class="btn btn-sm exclude-dir-hit-btn" data-dir="${escapeHtml(target.parentDir)}">${tr ? 'Klasörü Hariç Tut' : 'Exclude Folder'}</button>`);
         }
+      }
+
+      return `
+        <article class="reason-item ${isThreat ? 'tier-threat' : 'tier-warning'}">
+          <div class="finding-target-strip">
+            <div class="finding-target-main" title="${escapeHtml(target.display)}">
+              <span class="target-kind-pill ${target.pillClass}">${escapeHtml(target.pillText)}</span>
+              <span class="finding-target-path">${escapeHtml(target.display)}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${tierBadge}
+              <span class="badge ${sb.cls}">${sb.txt}</span>
+              ${target.copyValue ? `<button type="button" class="btn btn-sm copy-target-btn" data-copy="${escapeHtml(target.copyValue)}" style="padding:3px 8px;font-size:11px;">${tr ? 'Kopyala' : 'Copy'}</button>` : ''}
+            </div>
+          </div>
+          <div class="reason-head">
+            <h5 class="reason-title">${escapeHtml(title)}</h5>
+            ${actionButtons.length ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${actionButtons.join('')}</div>` : ''}
+          </div>
+          <p class="reason-explain">${escapeHtml(explain)}</p>
+          <details class="tech-drawer">
+            <summary>${t('techEvidence')} (${escapeHtml(f.rule_id)})</summary>
+            ${f.snippet ? `<pre class="code-box">${escapeHtml(f.snippet)}</pre>` : `<div style="font-size:12px;color:var(--muted);margin-top:6px;">${escapeHtml(target.display)}</div>`}
+          </details>
+        </article>
+      `;
+    }).join('');
+  };
+
+  const bindCardActions = (listRoot) => {
+    listRoot.querySelectorAll('.copy-target-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy || '');
+          showToast(tr ? '✓ Hedef yolu panoya kopyalandı.' : '✓ Target copied to clipboard.');
+        } catch {}
       });
     });
 
-    container.querySelectorAll('.delete-hit-btn').forEach(btn => {
+    listRoot.querySelectorAll('.inspect-aur-hit-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        const idx = btn.dataset.dIdx;
-        const f = findings[Number(idx)];
-        if (!f?.file || !invoke) return;
-        const dlg = document.getElementById('delete-confirm-dialog');
-        document.getElementById('delete-confirm-path').textContent = f.file;
-        dlg._pendingDelete = { filePath: f.file, idx, container, btn };
-        dlg.showModal();
+        const pkg = btn.dataset.pkg;
+        if (!pkg) return;
+        const histDlg = document.getElementById('history-detail-dialog');
+        if (histDlg?.open) histDlg.close();
+        switchView('scan');
+        const inp = document.getElementById('pkg-input');
+        if (inp) inp.value = pkg;
+        runScan(pkg);
       });
     });
+
+    listRoot.querySelectorAll('.trust-aur-hit-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const pkg = btn.dataset.pkg;
+        if (!pkg) return;
+        const existing = currentSettings.trusted_packages || [];
+        if (!existing.some(p => p.toLowerCase() === pkg.toLowerCase())) {
+          currentSettings.trusted_packages = [...existing, pkg];
+          await persistCurrentSettings(false);
+        }
+        btn.disabled = true;
+        btn.textContent = tr ? 'Güvenilenlerde ✓' : 'Trusted ✓';
+        showToast(tr ? `✓ '${pkg}' güvenilen uygulamalara eklendi.` : `✓ Added '${pkg}' to trusted packages.`);
+      });
+    });
+
+    listRoot.querySelectorAll('.exclude-dir-hit-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const dir = btn.dataset.dir;
+        if (!dir) return;
+        const existing = currentSettings.excluded_paths || [];
+        if (!existing.includes(dir)) {
+          currentSettings.excluded_paths = [...existing, dir];
+          await persistCurrentSettings(false);
+        }
+        btn.disabled = true;
+        btn.textContent = tr ? 'Hariç Tutuldu ✓' : 'Excluded ✓';
+        showToast(tr ? `✓ '${dir}' taramadan hariç tutuldu.` : `✓ Excluded '${dir}' from scans.`);
+      });
+    });
+
+    if (allowQuarantine) {
+      listRoot.querySelectorAll('.quarantine-hit-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const idx = btn.dataset.qIdx;
+          const f = findings[Number(idx)];
+          if (!f?.file || !invoke) return;
+          try {
+            const entry = await invoke('quarantine_file_cmd', {
+              filePath: f.file,
+              reason: tr ? f.title_tr : f.title_en
+            });
+            btn.disabled = true;
+            btn.textContent = tr ? 'Karantinada ✓' : 'Quarantined ✓';
+            const delBtn = listRoot.querySelector(`.delete-hit-btn[data-d-idx="${idx}"]`);
+            if (delBtn) delBtn.disabled = true;
+            showToast(`✓ ${entry.original_path} → Karantina (${entry.id})`);
+            refreshVaultAndHistory();
+          } catch (err) {
+            showToast(`${err}`);
+          }
+        });
+      });
+
+      listRoot.querySelectorAll('.delete-hit-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = btn.dataset.dIdx;
+          const f = findings[Number(idx)];
+          if (!f?.file || !invoke) return;
+          const dlg = document.getElementById('delete-confirm-dialog');
+          document.getElementById('delete-confirm-path').textContent = f.file;
+          dlg._pendingDelete = { filePath: f.file, idx, container: listRoot, btn };
+          dlg.showModal();
+        });
+      });
+    }
+  };
+
+  if (showToolbar) {
+    container.innerHTML = `
+      <div class="finding-toolbar">
+        <div class="finding-filter-tabs">
+          <button type="button" class="filter-tab active" data-filter="all">${tr ? 'Tümü' : 'All'} (${findings.length})</button>
+          <button type="button" class="filter-tab tab-danger" data-filter="threats">${tr ? 'Gerçek Tehditler' : 'Threats'} (${threatCount})</button>
+          <button type="button" class="filter-tab tab-warn" data-filter="warnings">${tr ? 'Uyarılar & İtibar' : 'Advisories'} (${warnCount})</button>
+        </div>
+        <input type="search" class="finding-search-input" placeholder="${tr ? 'Uygulama, dosya yolu veya kural ara...' : 'Search app, file path, or rule...'}" />
+      </div>
+      <div class="finding-cards-slot reasons-list"></div>
+    `;
+    const slot = container.querySelector('.finding-cards-slot');
+    const rerenderCards = () => {
+      slot.innerHTML = buildCardsHtml();
+      bindCardActions(slot);
+    };
+    container.querySelectorAll('.filter-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        activeFilter = tab.dataset.filter;
+        container.querySelectorAll('.filter-tab').forEach(t => t.classList.toggle('active', t === tab));
+        rerenderCards();
+      });
+    });
+    container.querySelector('.finding-search-input')?.addEventListener('input', (e) => {
+      searchQuery = e.target.value || '';
+      rerenderCards();
+    });
+    rerenderCards();
+  } else {
+    container.innerHTML = buildCardsHtml();
+    bindCardActions(container);
   }
 }
 
@@ -591,8 +809,10 @@ function updateLiveScanProgress(p) {
   if (filesEl) filesEl.textContent = Number(p.files_scanned || 0).toLocaleString();
   if (appsEl) appsEl.textContent = Number(p.apps_checked || 0).toLocaleString();
   if (threatsEl) {
-    threatsEl.textContent = String(p.threats_found || 0);
-    threatsEl.style.color = p.threats_found > 0 ? 'var(--error)' : 'var(--success)';
+    const tCount = Number(p.threats_found || 0);
+    const wCount = Number(p.warnings_found || 0);
+    threatsEl.textContent = wCount > 0 ? `${tCount} (+${wCount})` : String(tCount);
+    threatsEl.style.color = tCount > 0 ? 'var(--error)' : (wCount > 0 ? 'var(--warning)' : 'var(--success)');
   }
   if (elapsedEl) elapsedEl.textContent = formatElapsed(p.elapsed_ms || 0);
   if (itemEl && p.current_item) {
@@ -606,30 +826,44 @@ function renderAvReport(rep) {
   card.classList.remove('hidden');
 
   const tr = lang === 'tr';
-  const hasThreats = rep.threats_found > 0;
+  const threats = Number(rep.threats_found || 0);
+  const warnings = Number(rep.warnings_found || 0);
+  const hasThreats = threats > 0;
+  const hasWarnings = warnings > 0;
   const cancelled = Boolean(rep.cancelled);
-  card.className = `verdict-card ${hasThreats ? 'state-danger' : (cancelled ? 'state-warn' : 'state-safe')}`;
+
+  card.className = `verdict-card ${hasThreats ? 'state-danger' : ((hasWarnings || cancelled) ? 'state-warn' : 'state-safe')}`;
 
   const pill = document.getElementById('av-verdict-pill');
-  pill.className = `badge ${hasThreats ? 'badge-danger' : (cancelled ? 'badge-warn' : 'badge-safe')}`;
-  pill.textContent = hasThreats
-    ? (tr ? `${rep.threats_found} TEHDİT BULUNDU${cancelled ? ' (DURDURULDU)' : ''}` : `${rep.threats_found} THREAT(S) FOUND${cancelled ? ' (STOPPED)' : ''}`)
-    : (cancelled
-      ? (tr ? 'TARAMA DURDURULDU' : 'SCAN STOPPED')
-      : (tr ? 'SİSTEM TEMİZ' : 'SYSTEM CLEAN'));
+  pill.className = `badge ${hasThreats ? 'badge-danger' : ((hasWarnings || cancelled) ? 'badge-warn' : 'badge-safe')}`;
+  if (hasThreats) {
+    const warnSuffix = hasWarnings ? (tr ? ` · ${warnings} UYARI` : ` · ${warnings} ADVISORY`) : '';
+    const stopSuffix = cancelled ? (tr ? ' (DURDURULDU)' : ' (STOPPED)') : '';
+    pill.textContent = tr ? `${threats} GERÇEK TEHDİT${warnSuffix}${stopSuffix}` : `${threats} THREAT(S)${warnSuffix}${stopSuffix}`;
+  } else if (hasWarnings) {
+    pill.textContent = tr
+      ? `0 TEHDİT · ${warnings} İTİBAR / GÜVENLİK UYARISI${cancelled ? ' (DURDURULDU)' : ''}`
+      : `0 THREATS · ${warnings} ADVISORY NOTICE(S)${cancelled ? ' (STOPPED)' : ''}`;
+  } else if (cancelled) {
+    pill.textContent = tr ? 'TARAMA DURDURULDU' : 'SCAN STOPPED';
+  } else {
+    pill.textContent = tr ? 'SİSTEM TEMİZ' : 'SYSTEM CLEAN';
+  }
 
   document.getElementById('av-result-title').textContent = hasThreats
-    ? (tr ? 'Zararlı veya şüpheli öğeler tespit edildi' : 'Malicious or suspicious items detected')
-    : (cancelled
-      ? (tr ? 'Tarama kullanıcı tarafından durduruldu — şu ana kadar tehdit bulunmadı' : 'Scan stopped by user — no threats found so far')
-      : (tr ? 'Hiçbir zararlı yazılım bulunmadı' : 'No malware or threats found'));
+    ? (tr ? 'Zararlı veya yüksek riskli öğeler tespit edildi' : 'Malicious or high-risk items detected')
+    : (hasWarnings
+      ? (tr ? 'Zararlı yazılım bulunmadı — incelenebilecek itibar/güvenlik uyarıları var' : 'No malware detected — advisory notices available to review')
+      : (cancelled
+        ? (tr ? 'Tarama kullanıcı tarafından durduruldu — şu ana kadar tehdit bulunmadı' : 'Scan stopped by user — no threats found so far')
+        : (tr ? 'Hiçbir zararlı yazılım bulunmadı' : 'No malware or threats found')));
 
   const durStr = rep.duration_ms >= 1000
     ? `${(rep.duration_ms / 1000).toFixed(1)} sn`
     : `${rep.duration_ms} ms`;
   document.getElementById('av-result-stats').textContent = tr
-    ? `${rep.files_scanned.toLocaleString()} dosya tarandı · ${rep.apps_checked.toLocaleString()} uygulama/süreç denetlendi · ${durStr}`
-    : `${rep.files_scanned.toLocaleString()} files scanned · ${rep.apps_checked.toLocaleString()} apps/processes checked · ${durStr}`;
+    ? `${rep.files_scanned.toLocaleString()} dosya tarandı · ${rep.apps_checked.toLocaleString()} uygulama/süreç denetlendi · ${threats} tehdit · ${warnings} uyarı · ${durStr}`
+    : `${rep.files_scanned.toLocaleString()} files scanned · ${rep.apps_checked.toLocaleString()} apps/processes checked · ${threats} threats · ${warnings} advisories · ${durStr}`;
 
   const detSummary = document.getElementById('av-details-summary');
   const detBody = document.getElementById('av-details-body');
@@ -943,17 +1177,28 @@ async function refreshVaultAndHistory() {
       hBody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">${t('historyEmpty')}</td></tr>`;
     } else {
       hBody.innerHTML = hList.slice(0, 50).map(h => {
-        const clean = h.threats_found === 0;
-        const badgeCls = clean ? (h.cancelled ? 'badge-warn' : 'badge-safe') : 'badge-danger';
-        const badgeTxt = clean
-          ? (h.cancelled ? (lang === 'tr' ? 'Durduruldu' : 'Stopped') : (lang === 'tr' ? 'Temiz' : 'Clean'))
-          : `${h.threats_found} ${lang === 'tr' ? 'Tehdit' : 'Threats'}`;
+        const threats = Number(h.threats_found || 0);
+        const warnings = Number(h.warnings_found || 0);
+        const badges = [];
+        if (threats > 0) {
+          badges.push(`<span class="badge badge-danger">${threats} ${lang === 'tr' ? 'Tehdit' : 'Threats'}</span>`);
+        }
+        if (warnings > 0) {
+          badges.push(`<span class="badge badge-warn">${warnings} ${lang === 'tr' ? 'Uyarı' : 'Advisories'}</span>`);
+        }
+        if (badges.length === 0) {
+          badges.push(
+            h.cancelled
+              ? `<span class="badge badge-warn">${lang === 'tr' ? 'Durduruldu' : 'Stopped'}</span>`
+              : `<span class="badge badge-safe">${lang === 'tr' ? 'Temiz' : 'Clean'}</span>`
+          );
+        }
         return `
           <tr class="history-row-clickable" data-hist-id="${escapeHtml(h.id)}">
             <td style="font-family:var(--font-mono);font-size:12px;color:var(--muted);">${escapeHtml(h.timestamp)}</td>
             <th scope="row">${escapeHtml(h.target)}</th>
             <td>${Number(h.items_scanned || 0).toLocaleString()}</td>
-            <td><span class="badge ${badgeCls}">${badgeTxt}</span></td>
+            <td><div style="display:flex;gap:6px;flex-wrap:wrap;">${badges.join('')}</div></td>
             <td>
               <div class="history-actions">
                 <button type="button" class="btn btn-sm h-detail-btn" data-id="${escapeHtml(h.id)}">${t('detailsBtn')}</button>
@@ -994,6 +1239,26 @@ async function refreshVaultAndHistory() {
 let cachedHistoryEntries = [];
 let activeHistoryDetailEntry = null;
 
+function rescanFromHistoryEntry(entry) {
+  if (!entry) return;
+  const dlg = document.getElementById('history-detail-dialog');
+  if (dlg?.open) dlg.close();
+  const modeMap = {
+    quick: 'quick',
+    installed_apps: 'apps',
+    processes: 'processes',
+    full: 'full',
+    manual_path: 'manual'
+  };
+  const uiMode = modeMap[entry.mode] || 'quick';
+  if (uiMode === 'manual') {
+    const cleanedPath = (entry.manual_path || entry.target || '').replace(/\s*\(Durduruldu\)\s*$/, '').trim();
+    const inp = document.getElementById('av-manual-input');
+    if (inp && cleanedPath) inp.value = cleanedPath;
+  }
+  startAntivirusScan(uiMode);
+}
+
 async function deleteSingleHistoryEntry(id) {
   if (!invoke || !id) return;
   try {
@@ -1016,13 +1281,25 @@ function openHistoryDetailModal(entry) {
   const dlg = document.getElementById('history-detail-dialog');
   if (!dlg) return;
 
-  const clean = entry.threats_found === 0;
+  const threats = Number(entry.threats_found || 0);
+  const warnings = Number(entry.warnings_found || 0);
+  const hasThreats = threats > 0;
+  const hasWarnings = warnings > 0;
+
   const pill = document.getElementById('history-detail-pill');
   if (pill) {
-    pill.className = `badge ${clean ? (entry.cancelled ? 'badge-warn' : 'badge-safe') : 'badge-danger'}`;
-    pill.textContent = clean
-      ? (entry.cancelled ? (tr ? 'DURDURULDU' : 'STOPPED') : (tr ? 'TEMİZ' : 'CLEAN'))
-      : (tr ? `${entry.threats_found} TEHDİT` : `${entry.threats_found} THREAT(S)`);
+    pill.className = `badge ${hasThreats ? 'badge-danger' : ((hasWarnings || entry.cancelled) ? 'badge-warn' : 'badge-safe')}`;
+    if (hasThreats) {
+      pill.textContent = tr
+        ? `${threats} TEHDİT${hasWarnings ? ` · ${warnings} UYARI` : ''}`
+        : `${threats} THREAT(S)${hasWarnings ? ` · ${warnings} ADVISORY` : ''}`;
+    } else if (hasWarnings) {
+      pill.textContent = tr ? `0 TEHDİT · ${warnings} UYARI` : `0 THREATS · ${warnings} ADVISORY`;
+    } else if (entry.cancelled) {
+      pill.textContent = tr ? 'DURDURULDU' : 'STOPPED';
+    } else {
+      pill.textContent = tr ? 'TEMİZ' : 'CLEAN';
+    }
   }
 
   const timeEl = document.getElementById('history-detail-time');
@@ -1047,15 +1324,15 @@ function openHistoryDetailModal(entry) {
     metaBox.innerHTML = `
       <div class="history-meta-tile">
         <span class="history-meta-label">${tr ? 'Risk Skoru' : 'Risk Score'}</span>
-        <span class="history-meta-val" style="color:${entry.score >= 50 ? 'var(--error)' : (entry.score >= 20 ? 'var(--warning)' : 'var(--success)')};">${entry.score}/100</span>
+        <span class="history-meta-val" style="color:${hasThreats ? 'var(--error)' : (hasWarnings ? 'var(--warning)' : 'var(--success)')};">${entry.score}/100</span>
       </div>
       <div class="history-meta-tile">
         <span class="history-meta-label">${scannedLabel}</span>
         <span class="history-meta-val">${scannedDetail}</span>
       </div>
       <div class="history-meta-tile">
-        <span class="history-meta-label">${tr ? 'Bulunan Tehdit' : 'Threats Found'}</span>
-        <span class="history-meta-val" style="color:${clean ? 'var(--success)' : 'var(--error)'};">${entry.threats_found}</span>
+        <span class="history-meta-label">${tr ? 'Tehdit / Uyarı' : 'Threats / Advisories'}</span>
+        <span class="history-meta-val" style="color:${hasThreats ? 'var(--error)' : (hasWarnings ? 'var(--warning)' : 'var(--success)')};">${threats} / ${warnings}</span>
       </div>
       <div class="history-meta-tile">
         <span class="history-meta-label">${tr ? 'Tarama Süresi' : 'Duration'}</span>
@@ -1084,14 +1361,18 @@ function openHistoryDetailModal(entry) {
     const findings = entry.findings || [];
     if (findings.length > 0) {
       renderPlainReasons(findingsBox, findings, true);
-    } else if (entry.threats_found > 0) {
+    } else if (hasThreats || hasWarnings) {
       findingsBox.innerHTML = `
-        <div class="reason-item" style="font-size:13px;color:var(--fg-soft);">
-          ${tr
-            ? 'Bu kayıt eski sürümden (v0.1.8 ve öncesi) kaldığı için tek tek tehdit ayrıntıları saklanmamış. Yeni yapılan tüm taramalarda tespit edilen her dosya, kural kodu ve işlem seçenekleri eksiksiz kaydedilir.'
-            : 'This record was saved by an older version (v0.1.8 or earlier) before per-finding details were persisted. All new scans store full threat details, paths, and actions.'}
+        <div class="reason-item" style="font-size:13px;color:var(--fg-soft);display:flex;flex-direction:column;gap:10px;">
+          <div>${tr
+            ? 'Bu kayıt eski sürümden (v0.1.8 ve öncesi) kaldığı için tek tek uygulama/dosya ayrıntıları diske kaydedilmemişti. Aşağıdaki butonla aynı taramayı şimdi tekrarlayıp tüm detayları anında görebilirsiniz.'
+            : 'This record was saved by an older version (v0.1.8 or earlier) before per-finding details were persisted. Click below to re-run this exact scan and view full details now.'}</div>
+          <div>
+            <button type="button" class="btn btn-primary btn-sm legacy-rescan-btn">${tr ? 'Bu Taramayı Şimdi Tekrarla' : 'Re-run This Scan Now'}</button>
+          </div>
         </div>
       `;
+      findingsBox.querySelector('.legacy-rescan-btn')?.addEventListener('click', () => rescanFromHistoryEntry(entry));
     } else {
       findingsBox.innerHTML = `
         <div class="reason-item" style="font-size:13px;color:var(--success);">
@@ -1108,6 +1389,10 @@ document.getElementById('history-detail-close-btn')?.addEventListener('click', (
   document.getElementById('history-detail-dialog')?.close();
 });
 
+document.getElementById('history-detail-rescan-btn')?.addEventListener('click', () => {
+  if (activeHistoryDetailEntry) rescanFromHistoryEntry(activeHistoryDetailEntry);
+});
+
 document.getElementById('history-detail-delete-btn')?.addEventListener('click', async () => {
   if (activeHistoryDetailEntry?.id) {
     await deleteSingleHistoryEntry(activeHistoryDetailEntry.id);
@@ -1121,7 +1406,7 @@ document.getElementById('history-detail-copy-btn')?.addEventListener('click', as
     `AurShield Tarama Geçmişi Raporu (${e.timestamp})`,
     `Hedef: ${e.target}`,
     `Mod: ${e.mode}`,
-    `Sonuç: ${e.threats_found > 0 ? `${e.threats_found} TEHDİT` : (e.cancelled ? 'DURDURULDU' : 'TEMİZ')} (Skor: ${e.score}/100)`,
+    `Sonuç: ${e.threats_found || 0} Tehdit, ${e.warnings_found || 0} Uyarı (Skor: ${e.score}/100)`,
     `Taranan: ${e.items_scanned} öğe (${e.duration_ms} ms)`,
     ...((e.scanned_locations || []).length ? [`Konumlar: ${e.scanned_locations.join(', ')}`] : []),
     ...((e.findings || []).map(f => `- [${f.rule_id}] ${f.title_tr} (${f.file || '-'})`))

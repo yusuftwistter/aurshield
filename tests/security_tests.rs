@@ -440,8 +440,8 @@ fn trusted_packages_whitelist_and_hook_builder_work() {
 fn deep_elf_analyzer_catches_fileless_upx_entropy_and_c2_ip() {
     use aurshield::analyzer::elf_deep::{analyze_elf_deep, shannon_entropy};
 
-    // High-entropy pseudo-random payload + UPX markers + memfd_create + public C2 IP
-    let mut payload = Vec::from(&b"\x7fELFUPX!UPX0UPX1memfd_create\0fexecve\0http://198.51.100.77:8080/beacon\0"[..]);
+    // High-entropy pseudo-random payload + UPX markers + memfd_create + fexecve + public C2 IP
+    let mut payload = Vec::from(&b"\x7fELFUPX!UPX0UPX1memfd_create\0fexecve\0http://45.142.212.77:8080/beacon\0"[..]);
     let mut state: u32 = 0x12345678;
     for _ in 0..32_768 {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -453,7 +453,15 @@ fn deep_elf_analyzer_catches_fileless_upx_entropy_and_c2_ip() {
     let ids: Vec<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(ids.contains(&"ELF004"), "expected fileless memfd_create ELF004");
     assert!(ids.contains(&"ELF005"), "expected UPX high-entropy ELF005");
-    assert!(ids.contains(&"ELF007"), "expected embedded public C2 IP ELF007");
+    assert!(ids.contains(&"ELF007"), "expected embedded public IPv4 ELF007");
+
+    // Legitimate Wayland/Electron/Qt binary using memfd_create + /proc/self/fd/ + public DNS/RFC-5737 IPs must NOT false-positive
+    let wayland_app = b"\x7fELFmemfd_create\0/proc/self/fd/\0http://1.1.1.1/test\0http://8.8.8.8/dns\0http://198.51.100.77/doc\0";
+    let fp_findings = analyze_elf_deep("/usr/local/bin/wayland-app", wayland_app);
+    assert!(
+        fp_findings.is_empty(),
+        "Wayland app with memfd_create + /proc/self/fd/ + DNS/doc IPs must not false-positive, got: {fp_findings:?}"
+    );
 }
 
 #[test]
@@ -1054,10 +1062,12 @@ fn scan_history_stores_details_and_supports_single_and_full_clear() {
             timestamp: "2026-12-26 11:30:00 UTC".into(),
             mode: "manual_path".into(),
             target: "/tmp/suspect".into(),
+            manual_path: Some("/tmp/suspect".into()),
             items_scanned: 15,
             files_scanned: 14,
             apps_checked: 1,
             threats_found: 1,
+            warnings_found: 0,
             score: 75,
             verdict: Verdict::High,
             duration_ms: 210,
@@ -1082,6 +1092,7 @@ fn scan_history_stores_details_and_supports_single_and_full_clear() {
     let loaded = load_history_at(&hist_file);
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].id, "H-detailed-2");
+    assert_eq!(loaded[0].manual_path.as_deref(), Some("/tmp/suspect"));
     assert_eq!(loaded[0].findings.len(), 1);
     assert_eq!(loaded[0].scanned_locations, vec!["/tmp/suspect"]);
 
@@ -1095,6 +1106,72 @@ fn scan_history_stores_details_and_supports_single_and_full_clear() {
     // 4. Clear all records
     assert_eq!(clear_history_at(&hist_file).unwrap(), 1);
     assert!(load_history_at(&hist_file).is_empty());
+}
+
+#[test]
+fn threats_and_advisory_warnings_are_strictly_separated() {
+    use aurshield::analyzer::system_scan::{run_system_scan, AvScanMode};
+    use aurshield::model::{Category, Finding, Severity, Verdict};
+    use aurshield::settings::AppSettings;
+    use std::io::Write;
+
+    let make = |rule_id: &str, severity: Severity, category: Category| Finding {
+        rule_id: rule_id.into(),
+        severity,
+        category,
+        title_tr: rule_id.into(),
+        title_en: rule_id.into(),
+        explanation_tr: String::new(),
+        explanation_en: String::new(),
+        file: Some("AUR: example-bin".into()),
+        line: None,
+        snippet: None,
+        points: 15,
+    };
+
+    // Advisory notices must NEVER count as actionable malware threats
+    for f in [
+        make("AS301", Severity::Medium, Category::Reputation),
+        make("AS304", Severity::Medium, Category::Reputation),
+        make("ELF005", Severity::Medium, Category::Obfuscation),
+        make("ELF007", Severity::Medium, Category::DownloadAndExecute),
+        make("AV006", Severity::Medium, Category::Integrity),
+    ] {
+        assert!(!f.is_actionable_threat(), "{} must be advisory, not threat", f.rule_id);
+        assert!(f.is_advisory_warning(), "{} must count as advisory warning", f.rule_id);
+    }
+
+    // Real malware & typosquatting hits MUST always count as actionable threats
+    for f in [
+        make("SIG001", Severity::Critical, Category::ArchiveArtifact),
+        make("AV004", Severity::Critical, Category::Obfuscation),
+        make("ELF002", Severity::Critical, Category::Obfuscation),
+        make("ELF004", Severity::High, Category::Obfuscation),
+        make("AS306", Severity::High, Category::Typosquatting),
+    ] {
+        assert!(f.is_actionable_threat(), "{} must be actionable threat", f.rule_id);
+        assert!(!f.is_advisory_warning());
+    }
+
+    // Scanning a file that only triggers ELF007 (advisory) must produce 0 threats, 1 warning, Low verdict (<=35 score)
+    let tmp = TempDir::new().unwrap();
+    let sample = tmp.path().join("only_ip_advisory");
+    let mut f = File::create(&sample).unwrap();
+    let mut buf = b"\x7fELF\x02\x01\x01\x00".to_vec();
+    buf.extend_from_slice(&[0u8; 64]);
+    buf.extend_from_slice(b"http://45.142.212.99/status\0");
+    f.write_all(&buf).unwrap();
+
+    let settings = AppSettings {
+        clamav_enabled: false,
+        notifications_enabled: false,
+        ..AppSettings::default()
+    };
+    let report = run_system_scan(AvScanMode::ManualPath(sample.display().to_string()), &settings);
+    assert_eq!(report.threats_found, 0);
+    assert_eq!(report.warnings_found, 1);
+    assert_eq!(report.verdict, Verdict::Low);
+    assert!(report.score <= 35);
 }
 
 

@@ -38,12 +38,16 @@ pub struct ScanHistoryEntry {
     pub timestamp: String,
     pub mode: String,
     pub target: String,
+    #[serde(default)]
+    pub manual_path: Option<String>,
     pub items_scanned: usize,
     #[serde(default)]
     pub files_scanned: usize,
     #[serde(default)]
     pub apps_checked: usize,
     pub threats_found: usize,
+    #[serde(default)]
+    pub warnings_found: usize,
     pub score: u32,
     pub verdict: Verdict,
     pub duration_ms: u64,

@@ -104,19 +104,21 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 4. Fileless in-memory execution (memfd_create + /proc/self/fd or fexecve)
-    if contains(b"memfd_create") && (contains(b"/proc/self/fd/") || contains(b"fexecve")) {
+    // 4. Fileless in-memory execution (`memfd_create` paired with `fexecve` or `execveat`).
+    // Note: Wayland/Chromium/Electron/Qt/Rust apps legitimately use `memfd_create` + `/proc/self/fd/`
+    // for shared memory buffers, so `/proc/self/fd/` alone must NOT trigger a fileless malware alert.
+    if contains(b"memfd_create") && (contains(b"fexecve") || contains(b"execveat")) {
         findings.push(Finding {
             rule_id: "ELF004".to_string(),
             severity: Severity::High,
             category: Category::Obfuscation,
             title_tr: format!("Bellekte iz bırakmadan kod çalıştırma (Fileless memfd_create): {display_path}"),
             title_en: format!("Fileless in-memory execution pattern (memfd_create): {display_path}"),
-            explanation_tr: "Bu ikili dosya diske yazmadan doğrudan RAM'de ikinci bir çalıştırılabilir dosya başlatma tekniği (memfd_create + fexecve) içeriyor.".to_string(),
-            explanation_en: "Uses memfd_create + fexecve / /proc/self/fd to execute a secondary payload purely in RAM.".to_string(),
+            explanation_tr: "Bu ikili dosya diske yazmadan doğrudan RAM'de ikinci bir çalıştırılabilir dosya başlatma tekniği (memfd_create + fexecve/execveat) içeriyor.".to_string(),
+            explanation_en: "Uses memfd_create + fexecve/execveat to execute a secondary payload purely in RAM.".to_string(),
             file: Some(display_path.to_string()),
             line: None,
-            snippet: Some("memfd_create + /proc/self/fd / fexecve".to_string()),
+            snippet: Some("memfd_create + fexecve/execveat".to_string()),
             points: 45,
         });
     }
@@ -173,24 +175,24 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 6. Embedded raw public IPv4 HTTP/HTTPS C2 URL inside binary
+    // 6. Embedded raw public IPv4 HTTP/HTTPS URL inside binary (advisory unless matched in C2 IP DB)
     let text_lossy = String::from_utf8_lossy(&bytes[..bytes.len().min(1024 * 1024)]);
     for cap in embedded_ipv4_regex().captures_iter(&text_lossy) {
         if let Some(ip_m) = cap.get(1) {
             let ip = ip_m.as_str();
-            if !is_private_or_local_ip(ip) {
+            if is_suspicious_public_ipv4(ip) {
                 findings.push(Finding {
                     rule_id: "ELF007".to_string(),
-                    severity: Severity::High,
+                    severity: Severity::Medium,
                     category: Category::DownloadAndExecute,
-                    title_tr: format!("İkili dosya içinde gömülü harici ham IP adresi ({ip}): {display_path}"),
-                    title_en: format!("Hardcoded external raw IPv4 URL ({ip}) in binary: {display_path}"),
-                    explanation_tr: "Programın içine doğrudan bir alan adı yerine ham genel IP adresi gömülmüş; komuta-kontrol (C2) veya gizli veri sızdırma sunucusu olabilir.".to_string(),
-                    explanation_en: "Binary contains a hardcoded public raw IPv4 URL, often indicative of a C2 or exfiltration endpoint.".to_string(),
+                    title_tr: format!("İkili dosya içinde gömülü harici ham IP adresi ({ip})"),
+                    title_en: format!("Hardcoded external raw IPv4 URL ({ip}) in binary"),
+                    explanation_tr: "Programın içine alan adı yerine ham genel IP adresi gömülmüş. Meşru bir test/servis adresi değilse kaynağı doğrulamanız önerilir.".to_string(),
+                    explanation_en: "Binary contains a hardcoded public raw IPv4 URL instead of a domain name. Verify the source if unexpected.".to_string(),
                     file: Some(display_path.to_string()),
                     line: None,
                     snippet: Some(cap.get(0).map(|m| m.as_str()).unwrap_or(ip).to_string()),
-                    points: 35,
+                    points: 18,
                 });
                 break; // One finding per binary is sufficient
             }
@@ -200,17 +202,33 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     findings
 }
 
-fn is_private_or_local_ip(ip: &str) -> bool {
-    ip.starts_with("127.")
-        || ip.starts_with("0.")
-        || ip.starts_with("10.")
-        || ip.starts_with("192.168.")
-        || ip.starts_with("169.254.")
-        || ip.starts_with("172.16.")
-        || ip.starts_with("172.17.")
-        || ip.starts_with("172.18.")
-        || ip.starts_with("172.19.")
-        || ip.starts_with("172.2")
-        || ip.starts_with("172.30.")
-        || ip.starts_with("172.31.")
+/// Returns `true` only for syntactically valid, globally routable public IPv4 addresses,
+/// excluding private/loopback/link-local/CGNAT/multicast/RFC-5737 documentation IPs and well-known public DNS.
+fn is_suspicious_public_ipv4(ip: &str) -> bool {
+    let Ok(addr) = ip.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let [a, b, c, d] = addr.octets();
+    if addr.is_private()
+        || addr.is_loopback()
+        || addr.is_link_local()
+        || addr.is_broadcast()
+        || addr.is_documentation()
+        || addr.is_unspecified()
+        || addr.is_multicast()
+    {
+        return false;
+    }
+    // CGNAT 100.64.0.0/10 & benchmarking 198.18.0.0/15
+    if (a == 100 && (64..=127).contains(&b)) || (a == 198 && (b == 18 || b == 19)) {
+        return false;
+    }
+    // Well-known public DNS / connectivity check IPs commonly embedded in browsers, Go, Rust, Electron
+    if matches!(
+        (a, b, c, d),
+        (1, 1, 1, 1) | (1, 0, 0, 1) | (8, 8, 8, 8) | (8, 8, 4, 4) | (9, 9, 9, 9)
+    ) {
+        return false;
+    }
+    true
 }

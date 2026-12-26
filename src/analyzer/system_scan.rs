@@ -51,6 +51,8 @@ pub struct ScanProgress {
     pub files_scanned: usize,
     pub apps_checked: usize,
     pub threats_found: usize,
+    #[serde(default)]
+    pub warnings_found: usize,
     pub elapsed_ms: u64,
     pub progress_pct: u8,
     pub cancelled: bool,
@@ -65,6 +67,8 @@ pub struct SystemScanReport {
     pub files_scanned: usize,
     pub apps_checked: usize,
     pub threats_found: usize,
+    #[serde(default)]
+    pub warnings_found: usize,
     pub score: u32,
     pub verdict: Verdict,
     #[serde(default)]
@@ -130,7 +134,12 @@ impl<'a> ScanState<'a> {
         let threats_found = self
             .findings
             .iter()
-            .filter(|f| f.severity >= Severity::Medium)
+            .filter(|f| f.is_actionable_threat())
+            .count();
+        let warnings_found = self
+            .findings
+            .iter()
+            .filter(|f| f.is_advisory_warning())
             .count();
         let progress = ScanProgress {
             phase: self.phase.clone(),
@@ -138,6 +147,7 @@ impl<'a> ScanState<'a> {
             files_scanned: self.files_scanned,
             apps_checked: self.apps_checked,
             threats_found,
+            warnings_found,
             elapsed_ms: self.start.elapsed().as_millis() as u64,
             progress_pct: self.progress_pct,
             cancelled: self.is_cancelled(),
@@ -330,23 +340,59 @@ where
         true,
     );
 
-    // Sort findings by severity descending
+    // Sort actionable threats first, then severity and points descending
     state.findings.sort_by(|a, b| {
-        b.severity
-            .cmp(&a.severity)
+        b.is_actionable_threat()
+            .cmp(&a.is_actionable_threat())
+            .then_with(|| b.severity.cmp(&a.severity))
             .then_with(|| b.points.cmp(&a.points))
     });
 
     let threats_found = state
         .findings
         .iter()
-        .filter(|f| f.severity >= Severity::Medium)
+        .filter(|f| f.is_actionable_threat())
         .count();
-    let raw_score: u32 = state.findings.iter().map(|f| f.points).sum();
-    let score = raw_score.min(100);
-    let max_sev = state.findings.iter().map(|f| f.severity).max();
-    let verdict = Verdict::from_score_and_max(score, max_sev);
+    let warnings_found = state
+        .findings
+        .iter()
+        .filter(|f| f.is_advisory_warning())
+        .count();
+
+    let (score, verdict) = if threats_found == 0 {
+        if warnings_found == 0 {
+            (0, Verdict::Safe)
+        } else {
+            // Pure advisory/reputation notices must never scream Critical 100/100 malware!
+            let advisory_score: u32 = state
+                .findings
+                .iter()
+                .map(|f| f.points.min(10))
+                .sum::<u32>()
+                .min(35);
+            (advisory_score, Verdict::Low)
+        }
+    } else {
+        let threat_points: u32 = state
+            .findings
+            .iter()
+            .filter(|f| f.is_actionable_threat())
+            .map(|f| f.points)
+            .sum();
+        let score = threat_points.min(100);
+        let max_sev = state
+            .findings
+            .iter()
+            .filter(|f| f.is_actionable_threat())
+            .map(|f| f.severity)
+            .max();
+        (score, Verdict::from_score_and_max(score, max_sev))
+    };
     let duration_ms = start.elapsed().as_millis() as u64;
+    let manual_path = match &mode {
+        AvScanMode::ManualPath(p) => Some(p.trim().to_string()),
+        _ => None,
+    };
 
     append_history(ScanHistoryEntry {
         id: format!("H-{}", Utc::now().timestamp_millis()),
@@ -357,10 +403,12 @@ where
         } else {
             target_summary.clone()
         },
+        manual_path,
         items_scanned: state.files_scanned + state.apps_checked,
         files_scanned: state.files_scanned,
         apps_checked: state.apps_checked,
         threats_found,
+        warnings_found,
         score,
         verdict,
         duration_ms,
@@ -373,7 +421,7 @@ where
         crate::integration::notify::send_desktop_notification(
             "AurShield — Tehdit Tespit Edildi!",
             &format!(
-                "{target_summary}: {threats_found} şüpheli öğe bulundu. Detaylar ve karantina için AurShield'i açın."
+                "{target_summary}: {threats_found} gerçek tehdit bulundu. Detaylar ve karantina için AurShield'i açın."
             ),
             true,
         );
@@ -387,6 +435,7 @@ where
         files_scanned: state.files_scanned,
         apps_checked: state.apps_checked,
         threats_found,
+        warnings_found,
         score,
         verdict,
         cancelled,
@@ -582,7 +631,7 @@ fn scan_installed_apps(state: &mut ScanState) {
         if repo.signature_disabled {
             state.findings.push(Finding {
                 rule_id: "AV006".to_string(),
-                severity: Severity::High,
+                severity: Severity::Medium,
                 category: Category::Integrity,
                 title_tr: format!(
                     "3. parti depoda imza doğrulaması kapalı: [{}]",
@@ -602,14 +651,14 @@ fn scan_installed_apps(state: &mut ScanState) {
                     repo.name,
                     repo.sig_level.as_deref().unwrap_or("Never")
                 ),
-                file: Some("/etc/pacman.conf".to_string()),
+                file: Some(format!("Depo: [{}] (/etc/pacman.conf)", repo.name)),
                 line: None,
                 snippet: Some(format!(
                     "[{}] SigLevel = {}",
                     repo.name,
                     repo.sig_level.as_deref().unwrap_or("Never")
                 )),
-                points: 35,
+                points: 18,
             });
         }
 
@@ -703,9 +752,11 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
         }
 
         if meta.is_dir() {
-            // Skip heavy dev/git metadata dirs during antivirus walk
+            // Skip heavy dev/git metadata dirs & live AppImage FUSE mounts during antivirus walk
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if matches!(name, ".git" | "node_modules" | "target" | ".cargo" | ".rustup") {
+                if matches!(name, ".git" | "node_modules" | "target" | ".cargo" | ".rustup")
+                    || name.starts_with(".mount_")
+                {
                     continue;
                 }
             }

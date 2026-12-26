@@ -140,6 +140,27 @@ impl Finding {
             Language::En => &self.explanation_en,
         }
     }
+
+    /// Returns `true` when this finding represents an actionable malware/security threat
+    /// (as opposed to an informational reputation notice or low-confidence heuristic advisory).
+    pub fn is_actionable_threat(&self) -> bool {
+        if self.severity < Severity::Medium {
+            return false;
+        }
+        if self.category == Category::Reputation {
+            return false;
+        }
+        !matches!(
+            self.rule_id.as_str(),
+            "AS301" | "AS302" | "AS303" | "AS304" | "AS305" | "AV006" | "ELF005" | "ELF006" | "ELF007"
+        )
+    }
+
+    /// Returns `true` for non-malware advisory/reputation warnings (orphan AUR package, low-vote `-bin`,
+    /// UPX/entropy note, standalone IPv4 note, unsigned 3rd-party repo config).
+    pub fn is_advisory_warning(&self) -> bool {
+        !self.is_actionable_threat() && self.severity >= Severity::Low
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
