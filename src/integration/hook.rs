@@ -20,6 +20,21 @@ AbortOnFail
 NeedsTargets
 "#;
 
+/// Returns `true` when `pkg` is one of AurShield's own official Arch/AUR package names.
+/// Used to prevent AurShield's PreTransaction hook and reputation audit from self-blocking its own upgrades.
+pub fn is_aurshield_self_package(pkg: &str) -> bool {
+    matches!(
+        pkg.trim().to_ascii_lowercase().as_str(),
+        "aurshield"
+            | "aurshield-bin"
+            | "aurshield-git"
+            | "aurshield-gui"
+            | "aurshield-gui-git"
+            | "aurshield-debug"
+            | "aurshield-git-debug"
+    )
+}
+
 /// Runs inside a pacman PreTransaction ALPM hook (`NeedsTargets` passes package names via stdin).
 /// Inspects cached `.pkg.tar.zst` archives or local paru/yay build directories for those packages.
 pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
@@ -41,6 +56,14 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
     let mut blocked = false;
 
     for pkg in &targets {
+        if is_aurshield_self_package(pkg) {
+            eprintln!(
+                "{} '{}' AurShield'in kendi paketi — kendini engelleme (self-detection) atlandı.",
+                "[AURSHIELD HOOK]".green().bold(),
+                pkg
+            );
+            continue;
+        }
         if settings.is_package_trusted(pkg) {
             continue;
         }

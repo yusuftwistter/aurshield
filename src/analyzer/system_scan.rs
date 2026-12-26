@@ -152,19 +152,7 @@ impl<'a> ScanState<'a> {
                 return true;
             }
         }
-        // Always skip AurShield's own vault, rulepack, signature DB, and binaries to prevent self false-positives
-        if s.contains("aurshield/quarantine")
-            || s.contains("aurshield/rules")
-            || s.contains("aurshield/db")
-        {
-            return true;
-        }
-        if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
-            if matches!(fname, "aurshield" | "aurshield-gui") {
-                return true;
-            }
-        }
-        false
+        is_aurshield_self_path(path)
     }
 
     /// Returns true if `path` belongs to an official cryptographically signed Arch/distro repo package
@@ -200,6 +188,33 @@ impl<'a> ScanState<'a> {
             .map(|s| s.contains(&pkg))
             .unwrap_or(false)
     }
+}
+
+/// Returns `true` for AurShield's own binaries, AppImage bundles, rulepack, signature DB,
+/// quarantine vault, and runtime directories to prevent antivirus self-detection false positives.
+pub fn is_aurshield_self_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.contains("aurshield/quarantine")
+        || s.contains("aurshield/rules")
+        || s.contains("aurshield/db")
+        || s.contains("/.local/share/aurshield")
+        || s.contains("/.config/aurshield")
+        || s.contains("/usr/share/aurshield")
+        || s.contains("/tmp/.mount_AurShi")
+        || s.contains("/tmp/aurshield-update-")
+    {
+        return true;
+    }
+    if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = fname.to_ascii_lowercase();
+        if matches!(lower.as_str(), "aurshield" | "aurshield-gui" | "00-aurshield.hook") {
+            return true;
+        }
+        if lower.starts_with("aurshield-") && lower.ends_with(".appimage") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Suppresses noisy heuristic/entropy/YARA alerts on official cryptographically signed Arch/distro
@@ -521,7 +536,9 @@ fn scan_installed_apps(state: &mut ScanState) {
                             if state.is_cancelled() {
                                 return;
                             }
-                            if state.settings.is_package_trusted(&info.name) {
+                            if state.settings.is_package_trusted(&info.name)
+                                || crate::integration::hook::is_aurshield_self_package(&info.name)
+                            {
                                 continue;
                             }
                             let rep_findings = analyze_reputation(&info);
@@ -695,7 +712,7 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
 }
 
 fn scan_single_file(state: &mut ScanState, path: &Path) {
-    if state.is_cancelled() {
+    if state.is_cancelled() || state.is_excluded(path) {
         return;
     }
     let Ok(meta) = fs::metadata(path) else {

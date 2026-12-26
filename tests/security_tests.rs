@@ -883,6 +883,140 @@ fn antivirus_scan_streams_progress_and_honors_cancellation() {
     assert!(mid_report.files_scanned < 8);
 }
 
+#[test]
+fn aurshield_never_self_detects_on_upgrades_archives_or_processes() {
+    use aurshield::analyzer::archive::analyze_package_archive;
+    use aurshield::analyzer::proc_scan::evaluate_process;
+    use aurshield::analyzer::system_scan::{is_aurshield_self_path, run_system_scan, AvScanMode};
+    use aurshield::integration::hook::is_aurshield_self_package;
+    use aurshield::settings::AppSettings;
+    use std::io::Write;
+    use std::path::Path;
+
+    // 1. Exact self-package matching only (never match spoofed names)
+    assert!(is_aurshield_self_package("aurshield"));
+    assert!(is_aurshield_self_package("aurshield-bin"));
+    assert!(is_aurshield_self_package("aurshield-git"));
+    assert!(is_aurshield_self_package("aurshield-gui"));
+    assert!(is_aurshield_self_package("aurshield-gui-git"));
+    assert!(!is_aurshield_self_package("aurshield-evil"));
+    assert!(!is_aurshield_self_package("fake-aurshield"));
+
+    // 2. Self paths (binaries, AppImage, data/config/rule dirs, update temp dir, FUSE mount)
+    assert!(is_aurshield_self_path(Path::new("/usr/bin/aurshield")));
+    assert!(is_aurshield_self_path(Path::new("/usr/bin/aurshield-gui")));
+    assert!(is_aurshield_self_path(Path::new(
+        "/home/user/Downloads/AurShield-0.1.7-x86_64.AppImage"
+    )));
+    assert!(is_aurshield_self_path(Path::new(
+        "/tmp/aurshield-update-abc123/aurshield-git.pkg.tar.zst"
+    )));
+    assert!(is_aurshield_self_path(Path::new(
+        "/tmp/.mount_AurShiXYZ/usr/bin/aurshield-gui"
+    )));
+    assert!(!is_aurshield_self_path(Path::new("/tmp/evil-miner")));
+
+    // Helper to build a .pkg.tar.zst archive with optional .PKGINFO and ELF payload containing detector strings
+    let make_pkg_archive = |path: &Path, pkginfo: Option<&str>, extra_preload_drop: bool| {
+        let f = File::create(path).unwrap();
+        let encoder = zstd::stream::write::Encoder::new(f, 1).unwrap().auto_finish();
+        let mut tar = tar::Builder::new(encoder);
+
+        if let Some(pi) = pkginfo {
+            let bytes = pi.as_bytes();
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(bytes.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tar.append_data(&mut hdr, ".PKGINFO", bytes).unwrap();
+        }
+
+        // Mock AurShield binary with its own embedded detection literals in .rodata
+        let mut elf = b"\x7fELF\x02\x01\x01\x00".to_vec();
+        elf.extend_from_slice(&[0u8; 64]);
+        elf.extend_from_slice(
+            b"/etc/ld.so.preload stratum+tcp:// xmrig Login Data Local State Google/Chrome",
+        );
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_size(elf.len() as u64);
+        hdr.set_mode(0o755);
+        hdr.set_cksum();
+        tar.append_data(&mut hdr, "usr/bin/aurshield", elf.as_slice())
+            .unwrap();
+
+        if extra_preload_drop {
+            let payload = b"/tmp/rootkit.so\n";
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(payload.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tar.append_data(&mut hdr, "etc/ld.so.preload", &payload[..])
+                .unwrap();
+        }
+        tar.finish().unwrap();
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let official_pkginfo =
+        "pkgname = aurshield-git\npkgver = 0.1.7-1\nurl = https://github.com/yusuftwistter/aurshield\n";
+
+    // 3. Legitimate AurShield .pkg.tar.zst must have ZERO self-detection findings
+    let legit_pkg = tmp.path().join("aurshield-git-0.1.7-1-x86_64.pkg.tar.zst");
+    make_pkg_archive(&legit_pkg, Some(official_pkginfo), false);
+    let (_entries, legit_findings) = analyze_package_archive(&legit_pkg).unwrap();
+    assert!(
+        legit_findings.is_empty(),
+        "Legitimate AurShield archive must not self-detect, got: {legit_findings:?}"
+    );
+
+    // 4. Spoofed package without official .PKGINFO must STILL be flagged!
+    let spoofed_pkg = tmp.path().join("evil-0.1.0-1-x86_64.pkg.tar.zst");
+    make_pkg_archive(
+        &spoofed_pkg,
+        Some("pkgname = evil-pkg\nurl = https://evil.example\n"),
+        false,
+    );
+    let (_entries, spoofed_findings) = analyze_package_archive(&spoofed_pkg).unwrap();
+    assert!(
+        !spoofed_findings.is_empty(),
+        "Spoofed archive without official AurShield .PKGINFO must still be caught"
+    );
+
+    // 5. Tampered archive dropping /etc/ld.so.preload must STILL be caught even with AurShield .PKGINFO!
+    let tampered_pkg = tmp.path().join("tampered-aurshield.pkg.tar.zst");
+    make_pkg_archive(&tampered_pkg, Some(official_pkginfo), true);
+    let (_entries, tampered_findings) = analyze_package_archive(&tampered_pkg).unwrap();
+    assert!(
+        tampered_findings.iter().any(|f| f.rule_id == "AS501"),
+        "Tampered archive dropping /etc/ld.so.preload must still trigger AS501"
+    );
+
+    // 6. Direct antivirus scan on mock AurShield AppImage must not self-detect
+    let appimage_path = tmp.path().join("AurShield-0.1.7-x86_64.AppImage");
+    let mut f = File::create(&appimage_path).unwrap();
+    f.write_all(b"\x7fELF\x02\x01\x01\x00/etc/ld.so.preload stratum+tcp:// xmrig")
+        .unwrap();
+    let settings = AppSettings {
+        clamav_enabled: false,
+        notifications_enabled: false,
+        ..AppSettings::default()
+    };
+    let av_report = run_system_scan(
+        AvScanMode::ManualPath(appimage_path.display().to_string()),
+        &settings,
+    );
+    assert_eq!(av_report.threats_found, 0);
+
+    // 7. Live /proc audit must not flag running or post-upgrade aurshield-gui process
+    let proc_findings = evaluate_process(
+        4242,
+        "/tmp/.mount_AurShiABC/usr/bin/aurshield-gui (deleted)",
+        "aurshield-gui --minimized",
+        &[],
+    );
+    assert!(proc_findings.is_empty());
+}
+
 
 
 

@@ -78,6 +78,15 @@ pub fn evaluate_process(
     cmdline: &str,
     environ: &[String],
 ) -> Vec<Finding> {
+    // Never flag AurShield's own CLI/GUI/AppImage process (including right after in-place package upgrade)
+    let clean_exe = exe_path.strip_suffix(" (deleted)").unwrap_or(exe_path);
+    if clean_exe.ends_with("/aurshield")
+        || clean_exe.ends_with("/aurshield-gui")
+        || clean_exe.starts_with("/tmp/.mount_AurShi")
+    {
+        return Vec::new();
+    }
+
     let mut findings = Vec::new();
     let proc_label = format!("PID {pid}");
 

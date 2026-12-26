@@ -53,9 +53,40 @@ pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>
     Ok((entries, findings))
 }
 
+fn is_aurshield_self_pkginfo(pkginfo: &str) -> bool {
+    let mut pkgname_ok = false;
+    let mut url_ok = false;
+    for line in pkginfo.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("pkgname =") {
+            if crate::integration::hook::is_aurshield_self_package(val.trim()) {
+                pkgname_ok = true;
+            }
+        } else if let Some(val) = trimmed.strip_prefix("url =") {
+            let u = val.trim().trim_end_matches('/');
+            if u.eq_ignore_ascii_case("https://github.com/yusuftwistter/aurshield") {
+                url_ok = true;
+            }
+        }
+    }
+    pkgname_ok && url_ok
+}
+
+fn is_aurshield_self_binary_entry(norm_path: &str) -> bool {
+    matches!(
+        norm_path,
+        "usr/bin/aurshield"
+            | "usr/bin/aurshield-gui"
+            | "usr/local/bin/aurshield"
+            | "usr/local/bin/aurshield-gui"
+    )
+}
+
 fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
     let mut findings = Vec::new();
+    let mut self_binary_heuristic_findings = Vec::new();
     let mut scanned_entries = Vec::new();
+    let mut confirmed_aurshield_self_pkg = false;
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
@@ -63,6 +94,16 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
         let norm_path = path_cow.trim_start_matches("./").trim_start_matches('/').to_string();
         let mode = entry.header().mode().unwrap_or(0);
         let size = entry.header().size().unwrap_or(0);
+
+        // 0. Inspect .PKGINFO to recognize legitimate AurShield self-packages (entry-order independent)
+        if norm_path == ".PKGINFO" && size <= 64 * 1024 {
+            let mut pkginfo = String::new();
+            let _ = entry.read_to_string(&mut pkginfo);
+            if is_aurshield_self_pkginfo(&pkginfo) {
+                confirmed_aurshield_self_pkg = true;
+            }
+            continue;
+        }
 
         // 1. Inspect embedded pacman .INSTALL scriptlet
         if norm_path == ".INSTALL" {
@@ -153,19 +194,30 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
                     {
                         findings.push(hit);
                     }
-                    findings.extend(scan_elf_bytes(&norm_path, &buf));
+                    // AurShield's own compiled binaries embed YARA/rootkit/miner detection literals in .rodata;
+                    // defer heuristic findings on self-binary paths and drop them only if .PKGINFO verifies AurShield.
+                    let target_vec = if is_aurshield_self_binary_entry(&norm_path) {
+                        &mut self_binary_heuristic_findings
+                    } else {
+                        &mut findings
+                    };
+                    target_vec.extend(scan_elf_bytes(&norm_path, &buf));
                     for f in crate::analyzer::elf_deep::analyze_elf_deep(&elf_label, &buf) {
                         // Avoid duplicate reports with AS505/AS506/AS507
                         if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
-                            findings.push(f);
+                            target_vec.push(f);
                         }
                     }
-                    findings.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
+                    target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
                         &elf_label, &buf,
                     ));
                 }
             }
         }
+    }
+
+    if !confirmed_aurshield_self_pkg {
+        findings.extend(self_binary_heuristic_findings);
     }
 
     Ok((scanned_entries, findings))
