@@ -13,7 +13,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB for text scripts
 const MAX_ELF_FILE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB for ELF binaries
@@ -43,6 +45,18 @@ impl AvScanMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub phase: String,
+    pub current_item: String,
+    pub files_scanned: usize,
+    pub apps_checked: usize,
+    pub threats_found: usize,
+    pub elapsed_ms: u64,
+    pub progress_pct: u8,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemScanReport {
     pub mode: String,
     pub target_summary: String,
@@ -53,21 +67,33 @@ pub struct SystemScanReport {
     pub threats_found: usize,
     pub score: u32,
     pub verdict: Verdict,
+    #[serde(default)]
+    pub cancelled: bool,
     pub scanned_locations: Vec<String>,
     pub findings: Vec<Finding>,
 }
 
-struct ScanState {
+struct ScanState<'a> {
     settings: AppSettings,
     files_scanned: usize,
     apps_checked: usize,
     findings: Vec<Finding>,
     locations: Vec<String>,
     foreign_pkgs_cache: Option<std::collections::HashSet<String>>,
+    cancel_flag: Arc<AtomicBool>,
+    start: Instant,
+    last_emit: Instant,
+    phase: String,
+    progress_pct: u8,
+    on_progress: Box<dyn FnMut(ScanProgress) + 'a>,
 }
 
-impl ScanState {
-    fn new(settings: AppSettings) -> Self {
+impl<'a> ScanState<'a> {
+    fn new<F>(settings: AppSettings, cancel_flag: Arc<AtomicBool>, on_progress: F) -> Self
+    where
+        F: FnMut(ScanProgress) + 'a,
+    {
+        let now = Instant::now();
         Self {
             settings,
             files_scanned: 0,
@@ -75,7 +101,48 @@ impl ScanState {
             findings: Vec::new(),
             locations: Vec::new(),
             foreign_pkgs_cache: None,
+            cancel_flag,
+            start: now,
+            last_emit: now
+                .checked_sub(Duration::from_millis(200))
+                .unwrap_or(now),
+            phase: String::new(),
+            progress_pct: 0,
+            on_progress: Box::new(on_progress),
         }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::Relaxed)
+    }
+
+    fn set_phase(&mut self, phase: &str, pct: u8, current_item: &str) {
+        self.phase = phase.to_string();
+        self.progress_pct = pct.min(99);
+        self.emit_progress(current_item, true);
+    }
+
+    fn emit_progress(&mut self, current_item: &str, force: bool) {
+        if !force && self.last_emit.elapsed() < Duration::from_millis(80) {
+            return;
+        }
+        self.last_emit = Instant::now();
+        let threats_found = self
+            .findings
+            .iter()
+            .filter(|f| f.severity >= Severity::Medium)
+            .count();
+        let progress = ScanProgress {
+            phase: self.phase.clone(),
+            current_item: current_item.to_string(),
+            files_scanned: self.files_scanned,
+            apps_checked: self.apps_checked,
+            threats_found,
+            elapsed_ms: self.start.elapsed().as_millis() as u64,
+            progress_pct: self.progress_pct,
+            cancelled: self.is_cancelled(),
+        };
+        (self.on_progress)(progress);
     }
 
     fn is_excluded(&self, path: &Path) -> bool {
@@ -100,7 +167,7 @@ impl ScanState {
         false
     }
 
-    /// Returns true if `path` belongs to an official cryptographically signed Arch/CachyOS repo package
+    /// Returns true if `path` belongs to an official cryptographically signed Arch/distro repo package
     /// (owned by pacman and NOT a foreign/AUR package). Only called lazily when a heuristic hit occurs.
     fn is_official_signed_pacman_file(&mut self, path: &Path) -> bool {
         let Ok(out) = Command::new("pacman").args(["-Qoq"]).arg(path).output() else {
@@ -135,7 +202,7 @@ impl ScanState {
     }
 }
 
-/// Suppresses noisy heuristic/entropy/YARA alerts on official cryptographically signed Arch/CachyOS
+/// Suppresses noisy heuristic/entropy/YARA alerts on official cryptographically signed Arch/distro
 /// packages (e.g. Steam/Proton, compilers, core system libs) while ALWAYS keeping exact malware
 /// signature hits (`SIG001` / `CLAM001`).
 pub fn apply_official_package_fp_shield(
@@ -166,14 +233,28 @@ pub fn apply_official_package_fp_shield(
 
 /// Runs a full antivirus scan in the requested mode and logs the result to scan history.
 pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanReport {
+    run_system_scan_with_progress(mode, settings, Arc::new(AtomicBool::new(false)), |_| {})
+}
+
+/// Runs an antivirus scan with real-time progress events and cooperative cancellation support.
+pub fn run_system_scan_with_progress<F>(
+    mode: AvScanMode,
+    settings: &AppSettings,
+    cancel_flag: Arc<AtomicBool>,
+    on_progress: F,
+) -> SystemScanReport
+where
+    F: FnMut(ScanProgress),
+{
     let start = Instant::now();
     let started_at = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-    let mut state = ScanState::new(settings.clone());
+    let mut state = ScanState::new(settings.clone(), cancel_flag, on_progress);
 
     let target_summary = match &mode {
         AvScanMode::Quick => {
             scan_quick_locations(&mut state);
-            if settings.proc_scan_enabled {
+            if !state.is_cancelled() && settings.proc_scan_enabled {
+                state.set_phase("4/4 Canlı Bellek & Süreçler (/proc)", 88, "/proc");
                 run_live_process_audit(&mut state);
             }
             "Hızlı Sistem & Bellek Taraması (Başlangıç, Cron, /tmp, İndirilenler, /proc)".to_string()
@@ -183,18 +264,21 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
             "Kurulu Uygulamalar (AUR + 3. Parti Depolar + Mağazalar + AppImage)".to_string()
         }
         AvScanMode::Processes => {
+            state.set_phase("1/1 Canlı Bellek & Çalışan Süreçler (/proc)", 50, "/proc");
             run_live_process_audit(&mut state);
             "Canlı Bellek & Çalışan Süreç Taraması (/proc)".to_string()
         }
         AvScanMode::ManualPath(raw) => {
             let p = PathBuf::from(raw.trim());
             state.locations.push(p.display().to_string());
+            state.set_phase("1/2 Seçilen Yol Taranıyor", 25, &p.display().to_string());
             if p.is_file() {
                 scan_single_file(&mut state, &p);
             } else if p.is_dir() {
                 walk_and_scan(&mut state, &p, 0);
             }
-            if settings.clamav_enabled && p.exists() {
+            if !state.is_cancelled() && settings.clamav_enabled && p.exists() {
+                state.set_phase("2/2 Ek İmza Denetimi (ClamAV)", 88, &p.display().to_string());
                 state
                     .findings
                     .extend(crate::analyzer::clamav::scan_path_with_clamav(&p));
@@ -203,18 +287,33 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
         }
         AvScanMode::Full => {
             scan_quick_locations(&mut state);
-            scan_installed_apps(&mut state);
-            if settings.proc_scan_enabled {
+            if !state.is_cancelled() {
+                scan_installed_apps(&mut state);
+            }
+            if !state.is_cancelled() && settings.proc_scan_enabled {
+                state.set_phase("3/4 Canlı Bellek & Süreçler (/proc)", 76, "/proc");
                 run_live_process_audit(&mut state);
             }
             let opt = PathBuf::from("/opt");
-            if opt.is_dir() {
+            if !state.is_cancelled() && opt.is_dir() {
                 state.locations.push("/opt".to_string());
+                state.set_phase("4/4 /opt Uygulamaları Taranıyor", 88, "/opt");
                 walk_and_scan(&mut state, &opt, 0);
             }
             "Tam Sistem, Bellek & Uygulama Taraması".to_string()
         }
     };
+
+    let cancelled = state.is_cancelled();
+    state.progress_pct = 100;
+    state.emit_progress(
+        if cancelled {
+            "Tarama kullanıcı tarafından durduruldu"
+        } else {
+            "Tarama tamamlandı"
+        },
+        true,
+    );
 
     // Sort findings by severity descending
     state.findings.sort_by(|a, b| {
@@ -238,7 +337,11 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
         id: format!("H-{}", Utc::now().timestamp_millis()),
         timestamp: started_at.clone(),
         mode: mode.label(),
-        target: target_summary.clone(),
+        target: if cancelled {
+            format!("{target_summary} (Durduruldu)")
+        } else {
+            target_summary.clone()
+        },
         items_scanned: state.files_scanned + state.apps_checked,
         threats_found,
         score,
@@ -266,20 +369,29 @@ pub fn run_system_scan(mode: AvScanMode, settings: &AppSettings) -> SystemScanRe
         threats_found,
         score,
         verdict,
+        cancelled,
         scanned_locations: state.locations,
         findings: state.findings,
     }
 }
 
 fn run_live_process_audit(state: &mut ScanState) {
+    if state.is_cancelled() {
+        return;
+    }
     state.locations.push("/proc (Canlı Bellek & Süreçler)".to_string());
     let audit = crate::analyzer::proc_scan::scan_running_processes();
     state.apps_checked += audit.processes_checked;
     state.findings.extend(audit.findings);
+    state.emit_progress("/proc bellek denetimi tamamlandı", true);
 }
 
 fn scan_quick_locations(state: &mut ScanState) {
+    if state.is_cancelled() {
+        return;
+    }
     // 1. Check /etc/ld.so.preload (high-value Linux rootkit indicator)
+    state.set_phase("1/4 Rootkit & Cron Denetimi", 12, "/etc/ld.so.preload");
     let ld_preload = Path::new("/etc/ld.so.preload");
     if ld_preload.is_file() {
         state.locations.push("/etc/ld.so.preload".to_string());
@@ -310,6 +422,9 @@ fn scan_quick_locations(state: &mut ScanState) {
 
     // 2. System cron directories
     for p in ["/etc/crontab", "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"] {
+        if state.is_cancelled() {
+            return;
+        }
         let path = Path::new(p);
         if path.exists() {
             state.locations.push(p.to_string());
@@ -322,9 +437,16 @@ fn scan_quick_locations(state: &mut ScanState) {
     }
 
     // 3. User startup, persistence & downloads
+    if state.is_cancelled() {
+        return;
+    }
+    state.set_phase("2/4 Başlangıç Betikleri & İndirilenler", 40, "$HOME");
     if let Ok(home) = env::var("HOME") {
         let h = PathBuf::from(home);
         for rc in [".bashrc", ".zshrc", ".profile", ".bash_profile"] {
+            if state.is_cancelled() {
+                return;
+            }
             let p = h.join(rc);
             if p.is_file() {
                 state.locations.push(p.display().to_string());
@@ -337,6 +459,9 @@ fn scan_quick_locations(state: &mut ScanState) {
             "Downloads",
             "İndirilenler",
         ] {
+            if state.is_cancelled() {
+                return;
+            }
             let dir = h.join(sub);
             if dir.is_dir() {
                 state.locations.push(dir.display().to_string());
@@ -346,7 +471,14 @@ fn scan_quick_locations(state: &mut ScanState) {
     }
 
     // 4. Temp malware drop zones (/tmp, /var/tmp, /dev/shm) - shallow scan (depth <= 2)
+    if state.is_cancelled() {
+        return;
+    }
+    state.set_phase("3/4 Geçici Dizinler (/tmp, /var/tmp, /dev/shm)", 68, "/tmp");
     for tmp_dir in ["/tmp", "/var/tmp", "/dev/shm"] {
+        if state.is_cancelled() {
+            return;
+        }
         let p = Path::new(tmp_dir);
         if p.is_dir() {
             state.locations.push(tmp_dir.to_string());
@@ -356,7 +488,11 @@ fn scan_quick_locations(state: &mut ScanState) {
 }
 
 fn scan_installed_apps(state: &mut ScanState) {
-    // 1. Installed foreign/AUR packages on Arch/CachyOS via `pacman -Qm`
+    if state.is_cancelled() {
+        return;
+    }
+    // 1. Installed foreign/AUR packages on Arch/distro via `pacman -Qm`
+    state.set_phase("1/3 Kurulu AUR Paketleri (pacman -Qm)", 15, "pacman -Qm");
     if let Ok(output) = Command::new("pacman").arg("-Qm").output() {
         if output.status.success() {
             state
@@ -369,11 +505,22 @@ fn scan_installed_apps(state: &mut ScanState) {
                 .collect();
 
             state.apps_checked += foreign_pkgs.len();
+            state.emit_progress(&format!("{} AUR paketi denetleniyor...", foreign_pkgs.len()), true);
 
             if let Ok(client) = AurClient::new() {
                 for chunk in foreign_pkgs.chunks(50) {
+                    if state.is_cancelled() {
+                        return;
+                    }
+                    state.emit_progress(
+                        &format!("AUR itibar sorgusu: {}", chunk.first().map(String::as_str).unwrap_or("...")),
+                        false,
+                    );
                     if let Ok(infos) = client.fetch_multi_info(chunk) {
                         for info in infos {
+                            if state.is_cancelled() {
+                                return;
+                            }
                             if state.settings.is_package_trusted(&info.name) {
                                 continue;
                             }
@@ -396,12 +543,20 @@ fn scan_installed_apps(state: &mut ScanState) {
         }
     }
 
+    if state.is_cancelled() {
+        return;
+    }
     // 2. Audit 3rd-party pacman repositories in /etc/pacman.conf (e.g., Chaotic-AUR, archlinuxcn)
+    state.set_phase("2/3 3. Parti Depolar & /etc/pacman.conf", 42, "/etc/pacman.conf");
     let third_party = crate::integration::stores::load_third_party_repos();
     for repo in &third_party {
+        if state.is_cancelled() {
+            return;
+        }
         state
             .locations
             .push(format!("/etc/pacman.conf [{}]", repo.name));
+        state.emit_progress(&format!("Depo denetimi: [{}]", repo.name), false);
         if repo.signature_disabled {
             state.findings.push(Finding {
                 rule_id: "AV006".to_string(),
@@ -448,6 +603,9 @@ fn scan_installed_apps(state: &mut ScanState) {
         }
     }
 
+    if state.is_cancelled() {
+        return;
+    }
     // 3. Community app store caches (Pamac, Octopi, Bauh, Pikaur, Trizen, Aura, paru, yay, pacman)
     //    + user local binaries, desktop shortcuts, and AppImage folders
     let mut dirs_to_scan = vec![PathBuf::from("/usr/local/bin")];
@@ -468,12 +626,23 @@ fn scan_installed_apps(state: &mut ScanState) {
         }
     }
 
-    let mut seen = std::collections::HashSet::new();
-    for dir in dirs_to_scan {
-        if dir.is_dir() && seen.insert(dir.clone()) {
-            state.locations.push(dir.display().to_string());
-            walk_and_scan_with_limit(state, &dir, 0, 3);
+    let existing_dirs: Vec<PathBuf> = {
+        let mut seen = std::collections::HashSet::new();
+        dirs_to_scan
+            .into_iter()
+            .filter(|d| d.is_dir() && seen.insert(d.clone()))
+            .collect()
+    };
+    let total_dirs = existing_dirs.len().max(1);
+    for (idx, dir) in existing_dirs.into_iter().enumerate() {
+        if state.is_cancelled() {
+            return;
         }
+        let pct = 50 + ((idx * 45) / total_dirs) as u8;
+        let dir_str = dir.display().to_string();
+        state.set_phase("3/3 Mağaza Önbellekleri, İkililer & AppImage", pct, &dir_str);
+        state.locations.push(dir_str);
+        walk_and_scan_with_limit(state, &dir, 0, 3);
     }
 }
 
@@ -482,7 +651,11 @@ fn walk_and_scan(state: &mut ScanState, dir: &Path, depth: usize) {
 }
 
 fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max_depth: usize) {
-    if depth > max_depth || state.files_scanned >= MAX_FILES_PER_WALK || state.is_excluded(dir) {
+    if state.is_cancelled()
+        || depth > max_depth
+        || state.files_scanned >= MAX_FILES_PER_WALK
+        || state.is_excluded(dir)
+    {
         return;
     }
 
@@ -491,7 +664,7 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
     };
 
     for entry in entries.flatten() {
-        if state.files_scanned >= MAX_FILES_PER_WALK {
+        if state.is_cancelled() || state.files_scanned >= MAX_FILES_PER_WALK {
             break;
         }
         let path = entry.path();
@@ -522,6 +695,9 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
 }
 
 fn scan_single_file(state: &mut ScanState, path: &Path) {
+    if state.is_cancelled() {
+        return;
+    }
     let Ok(meta) = fs::metadata(path) else {
         return;
     };
@@ -540,6 +716,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     }
 
     state.files_scanned += 1;
+    state.emit_progress(&display_path, state.files_scanned == 1);
     let start_idx = state.findings.len();
 
     // 0. Embedded offline SHA-256 signature DB check (EICAR + MalwareBazaar feed, zero ClamAV needed)

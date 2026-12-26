@@ -71,6 +71,15 @@ const I18N = {
     quickFolders: 'Hızlı klasörler:',
     scanningSystem: 'Sistem taranıyor...',
     inProgress: 'Devam ediyor',
+    stopScanBtn: 'Taramayı Durdur',
+    stoppingScan: 'Durduruluyor...',
+    liveFilesLabel: 'Taranan Dosya',
+    liveAppsLabel: 'Denetlenen Uygulama',
+    liveThreatsLabel: 'Bulunan Tehdit',
+    liveElapsedLabel: 'Geçen Süre',
+    rescanBtn: 'Tekrar Tara',
+    copyReportBtn: 'Raporu Kopyala',
+    scanDetailsTitle: 'Tarama Detayları & Taranan Konumlar',
     scanTitle: 'AUR Uygulama Kontrolü',
     scanSubtitle: 'Bir uygulamayı yüklemeden önce güvenli olup olmadığını sade ve anlaşılır biçimde öğrenin.',
     scanAction: 'Tara',
@@ -221,6 +230,15 @@ const I18N = {
     quickFolders: 'Quick paths:',
     scanningSystem: 'Scanning system...',
     inProgress: 'Running',
+    stopScanBtn: 'Stop Scan',
+    stoppingScan: 'Stopping...',
+    liveFilesLabel: 'Files Scanned',
+    liveAppsLabel: 'Apps Checked',
+    liveThreatsLabel: 'Threats Found',
+    liveElapsedLabel: 'Elapsed',
+    rescanBtn: 'Scan Again',
+    copyReportBtn: 'Copy Summary',
+    scanDetailsTitle: 'Scan Details & Scanned Locations',
     scanTitle: 'AUR App Safety Check',
     scanSubtitle: 'Check if an AUR application is trustworthy in plain language before installing it.',
     scanAction: 'Scan',
@@ -509,11 +527,52 @@ modeCards.forEach(card => {
   });
 });
 
-document.querySelectorAll('.manual-shortcut').forEach(chip => {
-  chip.addEventListener('click', () => {
-    document.getElementById('av-manual-input').value = chip.dataset.path;
+function bindManualShortcuts() {
+  document.querySelectorAll('.manual-shortcut').forEach(chip => {
+    chip.onclick = () => {
+      document.getElementById('av-manual-input').value = chip.dataset.path;
+    };
   });
-});
+}
+bindManualShortcuts();
+
+function formatElapsed(ms) {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(secs / 60)).padStart(2, '0');
+  const s = String(secs % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+let avElapsedTimer = null;
+let avScanStartedAt = 0;
+let lastAvScanMode = 'quick';
+
+function updateLiveScanProgress(p) {
+  if (!p) return;
+  const phaseEl = document.getElementById('av-progress-label');
+  const pctEl = document.getElementById('av-progress-pct');
+  const barEl = document.getElementById('av-progress-bar-fill');
+  const filesEl = document.getElementById('av-live-files');
+  const appsEl = document.getElementById('av-live-apps');
+  const threatsEl = document.getElementById('av-live-threats');
+  const elapsedEl = document.getElementById('av-live-elapsed');
+  const itemEl = document.getElementById('av-live-item');
+
+  if (phaseEl && p.phase) phaseEl.textContent = p.phase;
+  const pct = Math.min(100, Math.max(4, Number(p.progress_pct || 0)));
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (barEl) barEl.style.width = `${pct}%`;
+  if (filesEl) filesEl.textContent = Number(p.files_scanned || 0).toLocaleString();
+  if (appsEl) appsEl.textContent = Number(p.apps_checked || 0).toLocaleString();
+  if (threatsEl) {
+    threatsEl.textContent = String(p.threats_found || 0);
+    threatsEl.style.color = p.threats_found > 0 ? 'var(--error)' : 'var(--success)';
+  }
+  if (elapsedEl) elapsedEl.textContent = formatElapsed(p.elapsed_ms || 0);
+  if (itemEl && p.current_item) {
+    itemEl.textContent = `${lang === 'tr' ? 'Taranıyor' : 'Scanning'}: ${p.current_item}`;
+  }
+}
 
 function renderAvReport(rep) {
   lastAvReport = rep;
@@ -522,21 +581,49 @@ function renderAvReport(rep) {
 
   const tr = lang === 'tr';
   const hasThreats = rep.threats_found > 0;
-  card.className = `verdict-card ${hasThreats ? 'state-danger' : 'state-safe'}`;
+  const cancelled = Boolean(rep.cancelled);
+  card.className = `verdict-card ${hasThreats ? 'state-danger' : (cancelled ? 'state-warn' : 'state-safe')}`;
 
   const pill = document.getElementById('av-verdict-pill');
-  pill.className = `badge ${hasThreats ? 'badge-danger' : 'badge-safe'}`;
+  pill.className = `badge ${hasThreats ? 'badge-danger' : (cancelled ? 'badge-warn' : 'badge-safe')}`;
   pill.textContent = hasThreats
-    ? (tr ? `${rep.threats_found} TEHDİT BULUNDU` : `${rep.threats_found} THREAT(S) FOUND`)
-    : (tr ? 'SİSTEM TEMİZ' : 'SYSTEM CLEAN');
+    ? (tr ? `${rep.threats_found} TEHDİT BULUNDU${cancelled ? ' (DURDURULDU)' : ''}` : `${rep.threats_found} THREAT(S) FOUND${cancelled ? ' (STOPPED)' : ''}`)
+    : (cancelled
+      ? (tr ? 'TARAMA DURDURULDU' : 'SCAN STOPPED')
+      : (tr ? 'SİSTEM TEMİZ' : 'SYSTEM CLEAN'));
 
   document.getElementById('av-result-title').textContent = hasThreats
     ? (tr ? 'Zararlı veya şüpheli öğeler tespit edildi' : 'Malicious or suspicious items detected')
-    : (tr ? 'Hiçbir zararlı yazılım bulunmadı' : 'No malware or threats found');
+    : (cancelled
+      ? (tr ? 'Tarama kullanıcı tarafından durduruldu — şu ana kadar tehdit bulunmadı' : 'Scan stopped by user — no threats found so far')
+      : (tr ? 'Hiçbir zararlı yazılım bulunmadı' : 'No malware or threats found'));
 
+  const durStr = rep.duration_ms >= 1000
+    ? `${(rep.duration_ms / 1000).toFixed(1)} sn`
+    : `${rep.duration_ms} ms`;
   document.getElementById('av-result-stats').textContent = tr
-    ? `${rep.files_scanned} dosya tarandı · ${rep.apps_checked} kurulu uygulama denetlendi · ${rep.duration_ms} ms`
-    : `${rep.files_scanned} files scanned · ${rep.apps_checked} installed apps checked · ${rep.duration_ms} ms`;
+    ? `${rep.files_scanned.toLocaleString()} dosya tarandı · ${rep.apps_checked.toLocaleString()} uygulama/süreç denetlendi · ${durStr}`
+    : `${rep.files_scanned.toLocaleString()} files scanned · ${rep.apps_checked.toLocaleString()} apps/processes checked · ${durStr}`;
+
+  const detSummary = document.getElementById('av-details-summary');
+  const detBody = document.getElementById('av-details-body');
+  const locs = rep.scanned_locations || [];
+  if (detSummary) {
+    detSummary.textContent = tr
+      ? `Tarama Detayları & Taranan Konumlar (${locs.length} konum · ${rep.started_at})`
+      : `Scan Details & Scanned Locations (${locs.length} locations · ${rep.started_at})`;
+  }
+  if (detBody) {
+    const locList = locs.length > 0
+      ? locs.map(l => `<div>• <code>${escapeHtml(l)}</code></div>`).join('')
+      : `<div>${tr ? 'Konum kaydı yok.' : 'No locations recorded.'}</div>`;
+    detBody.innerHTML = `
+      <div><strong>${tr ? 'Hedef:' : 'Target:'}</strong> ${escapeHtml(rep.target_summary)}</div>
+      <div><strong>${tr ? 'Aktif Motorlar:' : 'Active Engines:'}</strong> Yerleşik İmza DB (SHA-256 / C2 IP / URLhaus) · YARA · Derin ELF/Entropi · Canlı /proc · Resmi Paket Yanlış-Alarm Kalkanı</div>
+      <div style="margin-top:4px;"><strong>${tr ? 'Taranan Konumlar:' : 'Scanned Locations:'}</strong></div>
+      <div style="display:flex;flex-direction:column;gap:2px;max-height:160px;overflow:auto;padding-left:4px;">${locList}</div>
+    `;
+  }
 
   renderPlainReasons(document.getElementById('av-findings-list'), rep.findings, true);
 }
@@ -544,6 +631,7 @@ function renderAvReport(rep) {
 async function startAntivirusScan(modeOverride = null) {
   if (!invoke) return;
   const mode = modeOverride || selectedAvMode;
+  lastAvScanMode = mode;
   switchView('antivirus');
   modeCards.forEach(c => c.classList.toggle('active', c.dataset.avMode === mode));
   selectedAvMode = mode;
@@ -552,9 +640,35 @@ async function startAntivirusScan(modeOverride = null) {
   const manualPath = mode === 'manual' ? document.getElementById('av-manual-input').value.trim() : null;
   const prog = document.getElementById('av-progress-card');
   const startBtn = document.getElementById('av-start-btn');
+  const procBtn = document.getElementById('av-proc-btn');
+  const cancelBtn = document.getElementById('av-cancel-btn');
+
+  // Reset live progress stats
+  updateLiveScanProgress({
+    phase: t('scanningSystem'),
+    current_item: manualPath || (lang === 'tr' ? 'Tarama başlatılıyor...' : 'Starting scan...'),
+    files_scanned: 0,
+    apps_checked: 0,
+    threats_found: 0,
+    elapsed_ms: 0,
+    progress_pct: 6
+  });
 
   prog.classList.remove('hidden');
   startBtn.disabled = true;
+  if (procBtn) procBtn.disabled = true;
+  if (cancelBtn) {
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = t('stopScanBtn');
+  }
+
+  avScanStartedAt = Date.now();
+  clearInterval(avElapsedTimer);
+  avElapsedTimer = setInterval(() => {
+    const el = document.getElementById('av-live-elapsed');
+    if (el) el.textContent = formatElapsed(Date.now() - avScanStartedAt);
+  }, 500);
+
   try {
     const rep = await invoke('run_antivirus_scan_cmd', { mode, manualPath });
     renderAvReport(rep);
@@ -562,10 +676,41 @@ async function startAntivirusScan(modeOverride = null) {
   } catch (err) {
     showToast(`${err}`);
   } finally {
+    clearInterval(avElapsedTimer);
     prog.classList.add('hidden');
     startBtn.disabled = false;
+    if (procBtn) procBtn.disabled = false;
   }
 }
+
+document.getElementById('av-cancel-btn')?.addEventListener('click', async () => {
+  if (!invoke) return;
+  const btn = document.getElementById('av-cancel-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = t('stoppingScan');
+  }
+  await invoke('cancel_antivirus_scan_cmd');
+  showToast(lang === 'tr' ? 'Tarama durduruluyor...' : 'Stopping scan...');
+});
+
+document.getElementById('av-rescan-btn')?.addEventListener('click', () => startAntivirusScan(lastAvScanMode));
+document.getElementById('av-copy-report-btn')?.addEventListener('click', async () => {
+  if (!lastAvReport) return;
+  const r = lastAvReport;
+  const summary = [
+    `AurShield Tarama Raporu (${r.started_at})`,
+    `Mod: ${r.target_summary}`,
+    `Durum: ${r.cancelled ? 'DURDURULDU' : (r.threats_found > 0 ? `${r.threats_found} TEHDİT` : 'TEMİZ')}`,
+    `Taranan: ${r.files_scanned} dosya, ${r.apps_checked} uygulama/süreç (${r.duration_ms} ms)`,
+    `Konumlar: ${(r.scanned_locations || []).join(', ')}`,
+    ...(r.findings || []).map(f => `- [${f.rule_id}] ${f.title_tr} (${f.file || '-'})`)
+  ].join('\n');
+  try {
+    await navigator.clipboard.writeText(summary);
+    showToast(lang === 'tr' ? '✓ Tarama raporu panoya kopyalandı.' : '✓ Scan summary copied to clipboard.');
+  } catch {}
+});
 
 document.getElementById('av-start-btn').addEventListener('click', () => startAntivirusScan());
 document.getElementById('av-proc-btn')?.addEventListener('click', () => startAntivirusScan('processes'));
@@ -1285,6 +1430,24 @@ async function init() {
         : `Active engine: ${status.sandbox_backend} — builds AUR packages offline with isolated $HOME (no extra package required).`;
     }
 
+    if (status.home_dir) {
+      const quickChips = document.getElementById('manual-quick-chips');
+      if (quickChips) {
+        const h = status.home_dir.replace(/\/+$/, '');
+        const items = [
+          { label: lang === 'tr' ? 'İndirilenler' : 'Downloads', path: `${h}/Downloads` },
+          { label: 'Applications', path: `${h}/Applications` },
+          { label: 'HOME', path: h },
+          { label: '/tmp', path: '/tmp' },
+          { label: '/usr/local/bin', path: '/usr/local/bin' },
+          { label: '/etc/cron.d', path: '/etc/cron.d' }
+        ];
+        quickChips.innerHTML = `<span data-i18n="quickFolders">${t('quickFolders')}</span>` +
+          items.map(i => `<button type="button" class="chip manual-shortcut" data-path="${escapeHtml(i.path)}">${escapeHtml(i.label)}</button>`).join('');
+        bindManualShortcuts();
+      }
+    }
+
     lastHookInstalled = Boolean(status.hook_installed);
     renderSidebarHookStatus();
     await refreshHookPreview();
@@ -1303,6 +1466,10 @@ window.__TAURI__?.event?.listen?.('sig-db-updated', () => {
 
 window.__TAURI__?.event?.listen?.('app-update-checked', (ev) => {
   if (ev?.payload) renderAppUpdateInfo(ev.payload, true);
+});
+
+window.__TAURI__?.event?.listen?.('av-scan-progress', (ev) => {
+  if (ev?.payload) updateLiveScanProgress(ev.payload);
 });
 
 init();

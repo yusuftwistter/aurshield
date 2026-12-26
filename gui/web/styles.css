@@ -972,7 +972,7 @@ dialog::backdrop {
 }
 
 .progress-track {
-  height: 7px;
+  height: 8px;
   width: 100%;
   border-radius: 999px;
   background: var(--surface-hover);
@@ -985,6 +985,54 @@ dialog::backdrop {
   border-radius: 999px;
   background: var(--primary);
   animation: scanSlide 1.2s ease-in-out infinite;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  width: 6%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), #34d399);
+  transition: width 0.22s ease;
+}
+
+.scan-live-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.scan-live-stat {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scan-live-stat-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.scan-live-stat-val {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-current-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes scanSlide {

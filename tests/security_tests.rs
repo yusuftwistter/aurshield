@@ -818,6 +818,67 @@ fn app_update_semver_url_validation_and_upgrade_commands() {
     assert!(build_upgrade_shell_command(&gh_info).is_err());
 }
 
+#[test]
+fn antivirus_scan_streams_progress_and_honors_cancellation() {
+    use aurshield::analyzer::system_scan::{run_system_scan_with_progress, AvScanMode};
+    use aurshield::settings::AppSettings;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    for i in 0..8 {
+        let mut f = File::create(tmp.path().join(format!("sample_{i}.sh"))).unwrap();
+        writeln!(f, "#!/bin/sh\necho clean_{i}").unwrap();
+    }
+
+    let settings = AppSettings {
+        clamav_enabled: false,
+        notifications_enabled: false,
+        ..AppSettings::default()
+    };
+
+    // 1. Normal run emits progress updates and finishes with cancelled == false
+    let mut events = Vec::new();
+    let normal_report = run_system_scan_with_progress(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &settings,
+        Arc::new(AtomicBool::new(false)),
+        |p| events.push(p),
+    );
+    assert!(!normal_report.cancelled);
+    assert_eq!(normal_report.files_scanned, 8);
+    assert!(!events.is_empty());
+    assert_eq!(events.last().unwrap().progress_pct, 100);
+
+    // 2. Pre-cancelled run stops immediately with cancelled == true and 0 files scanned
+    let pre_cancelled = Arc::new(AtomicBool::new(true));
+    let cancelled_report = run_system_scan_with_progress(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &settings,
+        pre_cancelled,
+        |_| {},
+    );
+    assert!(cancelled_report.cancelled);
+    assert_eq!(cancelled_report.files_scanned, 0);
+
+    // 3. Mid-scan cancellation stops early
+    let mid_cancel = Arc::new(AtomicBool::new(false));
+    let flag_clone = Arc::clone(&mid_cancel);
+    let mid_report = run_system_scan_with_progress(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &settings,
+        mid_cancel,
+        move |p| {
+            if p.files_scanned >= 1 {
+                flag_clone.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+    assert!(mid_report.cancelled);
+    assert!(mid_report.files_scanned < 8);
+}
+
 
 
 

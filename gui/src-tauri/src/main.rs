@@ -42,6 +42,7 @@ struct PendingUpdateDto {
 #[derive(Debug, Serialize)]
 struct SystemStatusDto {
     distro: String,
+    home_dir: String,
     detected_helper: Option<String>,
     detected_stores: Vec<String>,
     third_party_repos: Vec<aurshield::integration::stores::ThirdPartyRepo>,
@@ -52,6 +53,10 @@ struct SystemStatusDto {
     yara_rule_count: usize,
     hook_installed: bool,
     hook_path: String,
+}
+
+struct ActiveScanState {
+    cancel_flag: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 #[tauri::command]
@@ -212,6 +217,7 @@ async fn list_pending_updates_cmd(helper: Option<String>) -> Result<Vec<PendingU
 #[tauri::command]
 fn get_system_status_cmd() -> SystemStatusDto {
     let distro = read_distro_name();
+    let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home".to_string());
     let detected_helper = detect_aur_helper(None).ok();
     let detected_stores = aurshield::integration::stores::detect_installed_stores();
     let third_party_repos = aurshield::integration::stores::load_third_party_repos();
@@ -225,6 +231,7 @@ fn get_system_status_cmd() -> SystemStatusDto {
 
     SystemStatusDto {
         distro,
+        home_dir,
         detected_helper,
         detected_stores,
         third_party_repos,
@@ -315,10 +322,29 @@ fn launch_safe_install_cmd(package: String, helper: Option<String>) -> Result<St
 
 #[tauri::command]
 async fn run_antivirus_scan_cmd(
+    app: tauri::AppHandle,
+    scan_state: tauri::State<'_, ActiveScanState>,
     mode: String,
     manual_path: Option<String>,
 ) -> Result<aurshield::analyzer::system_scan::SystemScanReport, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tauri::Emitter;
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = scan_state
+            .cancel_flag
+            .lock()
+            .map_err(|_| "Tarama durumu kilitlenemedi.".to_string())?;
+        if let Some(prev) = guard.replace(Arc::clone(&cancel_flag)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let flag_for_worker = Arc::clone(&cancel_flag);
+    let app_for_worker = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
         let settings = aurshield::settings::AppSettings::load();
         let scan_mode = match mode.as_str() {
             "quick" => aurshield::analyzer::system_scan::AvScanMode::Quick,
@@ -337,12 +363,36 @@ async fn run_antivirus_scan_cmd(
             }
             _ => aurshield::analyzer::system_scan::AvScanMode::Quick,
         };
-        Ok(aurshield::analyzer::system_scan::run_system_scan(
-            scan_mode, &settings,
-        ))
+        Ok(
+            aurshield::analyzer::system_scan::run_system_scan_with_progress(
+                scan_mode,
+                &settings,
+                flag_for_worker,
+                move |progress| {
+                    let _ = app_for_worker.emit("av-scan-progress", progress);
+                },
+            ),
+        )
     })
     .await
-    .map_err(|e| format!("Antivirüs tarama hatası: {e}"))?
+    .map_err(|e| format!("Antivirüs tarama hatası: {e}"))?;
+
+    if let Ok(mut guard) = scan_state.cancel_flag.lock() {
+        *guard = None;
+    }
+    res
+}
+
+#[tauri::command]
+fn cancel_antivirus_scan_cmd(scan_state: tauri::State<'_, ActiveScanState>) -> bool {
+    use std::sync::atomic::Ordering;
+    if let Ok(guard) = scan_state.cancel_flag.lock() {
+        if let Some(ref flag) = *guard {
+            flag.store(true, Ordering::Relaxed);
+            return true;
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -545,6 +595,22 @@ fn main() {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::{Emitter, Manager, WindowEvent};
 
+    // CRITICAL for Wayland (KDE Plasma / GNOME / Hyprland / Sway):
+    // GTK3's gdkwayland sets xdg_toplevel.app_id from g_get_prgname(), and gtk::init() only sets
+    // g_prgname if it is NULL. Setting it BEFORE gtk::init() ensures KWin/Mutter matches
+    // `/usr/share/applications/org.aurshield.desktop.desktop` and displays our real window logo!
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn g_set_prgname(prgname: *const std::os::raw::c_char);
+            fn g_set_application_name(application_name: *const std::os::raw::c_char);
+        }
+        unsafe {
+            g_set_prgname(c"org.aurshield.desktop".as_ptr());
+            g_set_application_name(c"AurShield".as_ptr());
+        }
+    }
+
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
 
     // Single-instance check: if AurShield is already running in the tray, wake it instead of spawning a duplicate
@@ -571,7 +637,20 @@ fn main() {
     let socket_for_quit = socket_path.clone();
 
     tauri::Builder::default()
+        .manage(ActiveScanState {
+            cancel_flag: std::sync::Mutex::new(None),
+        })
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            {
+                extern "C" {
+                    fn gtk_window_set_default_icon_name(name: *const std::os::raw::c_char);
+                }
+                unsafe {
+                    gtk_window_set_default_icon_name(c"aurshield".as_ptr());
+                }
+            }
+
             // Single-instance listener so launching AurShield from the desktop menu pops open the tray window
             #[cfg(unix)]
             {
@@ -745,6 +824,7 @@ fn main() {
             check_file_hash_cmd,
             launch_safe_install_cmd,
             run_antivirus_scan_cmd,
+            cancel_antivirus_scan_cmd,
             get_settings_cmd,
             save_settings_cmd,
             get_autoscan_status_cmd,
