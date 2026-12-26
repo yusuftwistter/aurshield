@@ -518,13 +518,52 @@ async fn check_app_update_cmd(
 
 #[tauri::command]
 async fn apply_app_update_cmd(
+    app: tauri::AppHandle,
     info: aurshield::integration::app_update::AppUpdateInfo,
 ) -> Result<String, String> {
+    use tauri::Emitter;
+    let app_for_worker = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        aurshield::integration::app_update::apply_app_update(&info, false)
+        aurshield::integration::app_update::apply_app_update_with_progress(
+            &info,
+            false,
+            move |progress| {
+                let _ = app_for_worker.emit("app-update-progress", progress);
+            },
+        )
     })
     .await
     .map_err(|e| format!("Güncelleme görevi başarısız: {e}"))?
+}
+
+#[tauri::command]
+fn restart_app_cmd(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let sock = single_instance_socket_path();
+        let _ = fs::remove_file(&sock);
+    }
+
+    let launch_bin = if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let p = std::path::PathBuf::from(appimage);
+        if p.is_file() {
+            p
+        } else {
+            std::env::current_exe().map_err(|e| format!("Yürütülebilir dosya bulunamadı: {e}"))?
+        }
+    } else if Path::new("/usr/bin/aurshield-gui").is_file() {
+        std::path::PathBuf::from("/usr/bin/aurshield-gui")
+    } else if Path::new("/usr/local/bin/aurshield-gui").is_file() {
+        std::path::PathBuf::from("/usr/local/bin/aurshield-gui")
+    } else {
+        std::env::current_exe().map_err(|e| format!("Yürütülebilir dosya bulunamadı: {e}"))?
+    };
+
+    Command::new(&launch_bin)
+        .spawn()
+        .map_err(|e| format!("Yeni AurShield sürümü başlatılamadı: {e}"))?;
+    app.exit(0);
+    Ok(())
 }
 
 fn read_distro_name() -> String {
@@ -839,7 +878,8 @@ fn main() {
             test_notification_cmd,
             update_virus_db_cmd,
             check_app_update_cmd,
-            apply_app_update_cmd
+            apply_app_update_cmd,
+            restart_app_cmd
         ])
         .run(tauri::generate_context!())
         .expect("AurShield masaüstü uygulaması başlatılamadı");

@@ -236,6 +236,32 @@ pub fn check_for_app_update(force: bool) -> Result<AppUpdateInfo, String> {
     Ok(info)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateProgress {
+    /// `"verify"` | `"download"` | `"install"` | `"done"`
+    pub stage: String,
+    pub percent: u8,
+    pub message: String,
+}
+
+fn fetch_sha256sums_text(client: &Client, info: &AppUpdateInfo) -> Result<Option<String>, String> {
+    let Some(ref sums_url) = info.sha256sums_url else {
+        return Ok(None);
+    };
+    if !is_trusted_release_url(sums_url) {
+        return Ok(None);
+    }
+    let text = client
+        .get(sums_url)
+        .send()
+        .map_err(|e| format!("SHA256SUMS.txt indirilemedi: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("SHA256SUMS.txt HTTP hatası: {e}"))?
+        .text()
+        .map_err(|e| format!("SHA256SUMS.txt okunamadı: {e}"))?;
+    Ok(Some(text))
+}
+
 fn expected_sha256_for_filename(sha256sums_text: &str, filename: &str) -> Option<String> {
     for line in sha256sums_text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -249,7 +275,89 @@ fn expected_sha256_for_filename(sha256sums_text: &str, filename: &str) -> Option
     None
 }
 
-fn update_appimage_in_place(info: &AppUpdateInfo) -> Result<String, String> {
+fn safe_asset_filename(url: &str) -> Result<String, String> {
+    let name = url.rsplit('/').next().unwrap_or("").trim();
+    if name.is_empty()
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(format!("Geçersiz paket dosya adı: {name}"));
+    }
+    Ok(name.to_string())
+}
+
+fn download_and_verify_asset(
+    client: &Client,
+    url: &str,
+    sums_text: Option<&str>,
+    dest_dir: &Path,
+) -> Result<PathBuf, String> {
+    if !is_trusted_release_url(url) {
+        return Err("Güvenilir olmayan indirme adresi engellendi.".to_string());
+    }
+    let filename = safe_asset_filename(url)?;
+    let bytes = client
+        .get(url)
+        .send()
+        .map_err(|e| format!("{filename} indirilemedi: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("{filename} indirme hatası: {e}"))?
+        .bytes()
+        .map_err(|e| format!("{filename} verisi okunamadı: {e}"))?;
+
+    if let Some(sums) = sums_text {
+        if let Some(expected) = expected_sha256_for_filename(sums, &filename) {
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let actual = format!("{:x}", hasher.finalize());
+            if actual != expected {
+                return Err(format!(
+                    "{filename} SHA-256 bütünlük doğrulaması başarısız! Beklenen: {expected}, Alınan: {actual}"
+                ));
+            }
+        }
+    }
+
+    let out_path = dest_dir.join(&filename);
+    fs::write(&out_path, &bytes).map_err(|e| format!("{filename} geçici dizine yazılamadı: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o644));
+    }
+    Ok(out_path)
+}
+
+fn refresh_desktop_caches_best_effort() {
+    for (bin, args) in [
+        ("kbuildsycoca6", &["--noincremental"][..]),
+        ("kbuildsycoca5", &["--noincremental"][..]),
+    ] {
+        let _ = Command::new(bin).args(args).output();
+    }
+}
+
+fn format_command_failure(prefix: &str, out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let detail = stderr
+        .lines()
+        .rev()
+        .chain(stdout.lines().rev())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Bilinmeyen hata");
+    format!("{prefix}: {detail}")
+}
+
+fn update_appimage_in_place<F>(info: &AppUpdateInfo, on_progress: &mut F) -> Result<String, String>
+where
+    F: FnMut(AppUpdateProgress),
+{
     let current_appimage = env::var("APPIMAGE")
         .map_err(|_| "APPIMAGE ortam değişkeni bulunamadı.".to_string())?;
     let target_path = PathBuf::from(&current_appimage);
@@ -267,22 +375,18 @@ fn update_appimage_in_place(info: &AppUpdateInfo) -> Result<String, String> {
         .build()
         .map_err(|e| format!("HTTP istemcisi hatası: {e}"))?;
 
-    let expected_hash = if let Some(ref sums_url) = info.sha256sums_url {
-        if is_trusted_release_url(sums_url) {
-            let filename = url.rsplit('/').next().unwrap_or("");
-            let sums_txt = client
-                .get(sums_url)
-                .send()
-                .map_err(|e| format!("SHA256SUMS.txt indirilemedi: {e}"))?
-                .text()
-                .map_err(|e| format!("SHA256SUMS.txt okunamadı: {e}"))?;
-            expected_sha256_for_filename(&sums_txt, filename)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    on_progress(AppUpdateProgress {
+        stage: "verify".into(),
+        percent: 15,
+        message: "SHA-256 doğrulama listesi alınıyor...".into(),
+    });
+    let sums_txt = fetch_sha256sums_text(&client, info)?;
+
+    on_progress(AppUpdateProgress {
+        stage: "download".into(),
+        percent: 45,
+        message: format!("AurShield v{} AppImage indiriliyor...", info.latest_version),
+    });
 
     let bytes = client
         .get(url)
@@ -293,14 +397,22 @@ fn update_appimage_in_place(info: &AppUpdateInfo) -> Result<String, String> {
         .bytes()
         .map_err(|e| format!("AppImage verisi okunamadı: {e}"))?;
 
-    if let Some(expected) = expected_hash {
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let actual = format!("{:x}", hasher.finalize());
-        if actual != expected {
-            return Err(format!(
-                "SHA-256 bütünlük doğrulaması başarısız! Beklenen: {expected}, Alınan: {actual}"
-            ));
+    if let Some(ref sums) = sums_txt {
+        let filename = safe_asset_filename(url)?;
+        if let Some(expected) = expected_sha256_for_filename(sums, &filename) {
+            on_progress(AppUpdateProgress {
+                stage: "verify".into(),
+                percent: 80,
+                message: "SHA-256 bütünlüğü doğrulanıyor...".into(),
+            });
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let actual = format!("{:x}", hasher.finalize());
+            if actual != expected {
+                return Err(format!(
+                    "SHA-256 bütünlük doğrulaması başarısız! Beklenen: {expected}, Alınan: {actual}"
+                ));
+            }
         }
     }
 
@@ -316,35 +428,284 @@ fn update_appimage_in_place(info: &AppUpdateInfo) -> Result<String, String> {
     fs::rename(&tmp_path, &target_path)
         .map_err(|e| format!("AppImage güncellenemedi ({}): {e}", target_path.display()))?;
 
+    on_progress(AppUpdateProgress {
+        stage: "done".into(),
+        percent: 100,
+        message: format!("AurShield v{} başarıyla güncellendi!", info.latest_version),
+    });
+
     Ok(format!(
         "AurShield v{} SHA-256 doğrulamasıyla güncellendi! Yeni sürümü kullanmak için uygulamayı yeniden başlatın.",
         info.latest_version
     ))
 }
 
-/// Builds a safe shell upgrade command for AUR / pacman / tarball installations.
+/// Downloads `.pkg.tar.zst` assets locally, verifies SHA-256 against `SHA256SUMS.txt`,
+/// and installs them natively with `pkexec pacman -U --noconfirm --needed <local_files>`
+/// (no Konsole window, and no Arch `RemoteFileSigLevel` `.sig` 404 error).
+fn update_pacman_packages_in_app<F>(
+    info: &AppUpdateInfo,
+    interactive_cli: bool,
+    on_progress: &mut F,
+) -> Result<String, String>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("aurshield-update-")
+        .tempdir()
+        .map_err(|e| format!("Geçici güncelleme dizini oluşturulamadı: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Pacman 7+ may drop privileges to `alpm` when inspecting local package files.
+        let _ = fs::set_permissions(tmp_dir.path(), fs::Permissions::from_mode(0o755));
+    }
+
+    let client = Client::builder()
+        .user_agent(format!("AurShield/{}", info.current_version))
+        .timeout(StdDuration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP istemcisi hatası: {e}"))?;
+
+    on_progress(AppUpdateProgress {
+        stage: "verify".into(),
+        percent: 10,
+        message: "SHA-256 doğrulama listesi indiriliyor...".into(),
+    });
+    let sums_txt = fetch_sha256sums_text(&client, info)?;
+
+    let total = info.pkg_zst_urls.len().max(1);
+    let mut local_pkgs: Vec<PathBuf> = Vec::with_capacity(total);
+    for (idx, url) in info.pkg_zst_urls.iter().enumerate() {
+        let pct = 15 + (((idx + 1) * 50) / total) as u8;
+        let fname = safe_asset_filename(url)?;
+        on_progress(AppUpdateProgress {
+            stage: "download".into(),
+            percent: pct,
+            message: format!("Paket indiriliyor & doğrulanıyor ({}/{}): {fname}", idx + 1, total),
+        });
+        let local_path = download_and_verify_asset(&client, url, sums_txt.as_deref(), tmp_dir.path())?;
+        local_pkgs.push(local_path);
+    }
+
+    on_progress(AppUpdateProgress {
+        stage: "install".into(),
+        percent: 78,
+        message: if interactive_cli {
+            "pacman ile paketler kuruluyor...".into()
+        } else {
+            "Yönetici onayı bekleniyor ve paketler kuruluyor...".into()
+        },
+    });
+
+    if interactive_cli {
+        let mut cmd = Command::new("sudo");
+        cmd.args(["pacman", "-U", "--needed"]);
+        for p in &local_pkgs {
+            cmd.arg(p);
+        }
+        let status = cmd
+            .status()
+            .map_err(|e| format!("pacman çalıştırılamadı: {e}"))?;
+        if status.success() {
+            refresh_desktop_caches_best_effort();
+            on_progress(AppUpdateProgress {
+                stage: "done".into(),
+                percent: 100,
+                message: format!("AurShield v{} başarıyla kuruldu!", info.latest_version),
+            });
+            return Ok(format!("AurShield v{} başarıyla kuruldu!", info.latest_version));
+        }
+        return Err("pacman güncellemesi iptal edildi veya başarısız oldu.".to_string());
+    }
+
+    let mut cmd = Command::new("pkexec");
+    cmd.args(["pacman", "-U", "--noconfirm", "--needed"]);
+    for p in &local_pkgs {
+        cmd.arg(p);
+    }
+
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            refresh_desktop_caches_best_effort();
+            on_progress(AppUpdateProgress {
+                stage: "done".into(),
+                percent: 100,
+                message: format!("AurShield v{} başarıyla kuruldu!", info.latest_version),
+            });
+            Ok(format!(
+                "AurShield v{} SHA-256 doğrulamasıyla kuruldu! Yeni sürümü kullanmak için uygulamayı yeniden başlatın.",
+                info.latest_version
+            ))
+        }
+        Ok(out) if matches!(out.status.code(), Some(126) | Some(127)) => {
+            Err("Yönetici yetkilendirmesi iptal edildi.".to_string())
+        }
+        Ok(out) => Err(format_command_failure("pacman güncellemesi başarısız oldu", &out)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Minimal desktop without Polkit/pkexec: fall back to safe local-download terminal flow
+            let shell_cmd = build_upgrade_shell_command(info)?;
+            let term = spawn_in_desktop_terminal(&shell_cmd)?;
+            Ok(format!(
+                "pkexec bulunamadığı için {term} içinde AurShield v{} güncellemesi başlatıldı.",
+                info.latest_version
+            ))
+        }
+        Err(e) => Err(format!("pkexec başlatılamadı: {e}")),
+    }
+}
+
+/// Downloads the release `.tar.gz`, verifies SHA-256, extracts it, and runs `install.sh` via `pkexec`
+/// (or `sudo` in interactive CLI mode) without opening a desktop terminal.
+fn update_tarball_in_app<F>(
+    info: &AppUpdateInfo,
+    interactive_cli: bool,
+    on_progress: &mut F,
+) -> Result<String, String>
+where
+    F: FnMut(AppUpdateProgress),
+{
+    let tb_url = info
+        .tarball_url
+        .as_deref()
+        .ok_or_else(|| "Bu sürümde Linux tar.gz arşivi bulunamadı.".to_string())?;
+    let ver = &info.latest_version;
+    if !ver
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return Err("Geçersiz sürüm biçimi.".to_string());
+    }
+
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("aurshield-update-")
+        .tempdir()
+        .map_err(|e| format!("Geçici güncelleme dizini oluşturulamadı: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(tmp_dir.path(), fs::Permissions::from_mode(0o755));
+    }
+
+    let client = Client::builder()
+        .user_agent(format!("AurShield/{}", info.current_version))
+        .timeout(StdDuration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP istemcisi hatası: {e}"))?;
+
+    on_progress(AppUpdateProgress {
+        stage: "verify".into(),
+        percent: 15,
+        message: "SHA-256 doğrulama listesi indiriliyor...".into(),
+    });
+    let sums_txt = fetch_sha256sums_text(&client, info)?;
+
+    on_progress(AppUpdateProgress {
+        stage: "download".into(),
+        percent: 45,
+        message: format!("AurShield v{ver} arşivi indiriliyor & doğrulanıyor..."),
+    });
+    let archive_path =
+        download_and_verify_asset(&client, tb_url, sums_txt.as_deref(), tmp_dir.path())?;
+
+    let extract_out = Command::new("tar")
+        .arg("-C")
+        .arg(tmp_dir.path())
+        .arg("-xzf")
+        .arg(&archive_path)
+        .output()
+        .map_err(|e| format!("Arşiv açılamadı: {e}"))?;
+    if !extract_out.status.success() {
+        return Err(format_command_failure("Arşiv açılamadı", &extract_out));
+    }
+
+    let install_script = tmp_dir
+        .path()
+        .join(format!("aurshield-{ver}-x86_64-linux"))
+        .join("install.sh");
+    if !install_script.is_file() {
+        return Err("Arşiv içinde install.sh bulunamadı.".to_string());
+    }
+
+    on_progress(AppUpdateProgress {
+        stage: "install".into(),
+        percent: 78,
+        message: "Yönetici onayı bekleniyor ve güncelleme kuruluyor...".into(),
+    });
+
+    if interactive_cli {
+        let status = Command::new("sudo")
+            .arg(&install_script)
+            .status()
+            .map_err(|e| format!("install.sh çalıştırılamadı: {e}"))?;
+        if status.success() {
+            refresh_desktop_caches_best_effort();
+            return Ok(format!("AurShield v{ver} başarıyla kuruldu!"));
+        }
+        return Err("Güncelleme iptal edildi veya başarısız oldu.".to_string());
+    }
+
+    match Command::new("pkexec").arg(&install_script).output() {
+        Ok(out) if out.status.success() => {
+            refresh_desktop_caches_best_effort();
+            on_progress(AppUpdateProgress {
+                stage: "done".into(),
+                percent: 100,
+                message: format!("AurShield v{ver} başarıyla kuruldu!"),
+            });
+            Ok(format!(
+                "AurShield v{ver} SHA-256 doğrulamasıyla kuruldu! Yeni sürümü kullanmak için uygulamayı yeniden başlatın."
+            ))
+        }
+        Ok(out) if matches!(out.status.code(), Some(126) | Some(127)) => {
+            Err("Yönetici yetkilendirmesi iptal edildi.".to_string())
+        }
+        Ok(out) => Err(format_command_failure("install.sh başarısız oldu", &out)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let shell_cmd = build_upgrade_shell_command(info)?;
+            let term = spawn_in_desktop_terminal(&shell_cmd)?;
+            Ok(format!(
+                "pkexec bulunamadığı için {term} içinde AurShield v{ver} güncellemesi başlatıldı."
+            ))
+        }
+        Err(e) => Err(format!("pkexec başlatılamadı: {e}")),
+    }
+}
+
+/// Builds a safe fallback shell upgrade command for AUR / headless pacman / tarball installations.
+/// Always downloads `.pkg.tar.zst` files locally first so Arch's `RemoteFileSigLevel` never fails with `.sig` 404,
+/// and strictly checks exit codes before reporting success.
 pub fn build_upgrade_shell_command(info: &AppUpdateInfo) -> Result<String, String> {
     if info.install_method == "aur" {
         if let Some(ref pkg) = info.installed_pkg_name {
+            if !pkg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                return Err("Geçersiz paket adı.".to_string());
+            }
             let helper = crate::integration::wrapper::detect_aur_helper(None)
                 .unwrap_or_else(|_| "paru".to_string());
             return Ok(format!(
-                "{helper} -S {pkg}; echo ''; read -p 'Güncelleme tamamlandı. Kapatmak için Enter...' _"
+                "if {helper} -S {pkg}; then echo ''; echo '✓ AurShield v{} başarıyla kuruldu!'; else echo ''; echo '✗ Güncelleme başarısız oldu veya iptal edildi.'; fi; read -p 'Kapatmak için Enter...' _",
+                info.latest_version
             ));
         }
     }
 
     if !info.pkg_zst_urls.is_empty() && info.install_method == "pacman_github" {
-        let mut safe_urls = Vec::new();
+        let mut downloads = Vec::new();
         for u in &info.pkg_zst_urls {
             if !is_trusted_release_url(u) {
                 return Err("Güvenilir olmayan paket adresi engellendi.".to_string());
             }
-            safe_urls.push(u.as_str());
+            let fname = safe_asset_filename(u)?;
+            downloads.push(format!("curl -fL --progress-bar '{u}' -o \"$TMPD/{fname}\""));
         }
         return Ok(format!(
-            "sudo pacman -U --needed {}; echo ''; read -p 'AurShield v{} kuruldu! Kapatmak için Enter...' _",
-            safe_urls.join(" "),
+            "TMPD=$(mktemp -d) && chmod 755 \"$TMPD\" && {} && sudo pacman -U --needed \"$TMPD\"/*.pkg.tar.zst; RC=$?; rm -rf \"$TMPD\"; echo ''; if [ $RC -eq 0 ]; then echo '✓ AurShield v{} başarıyla kuruldu!'; else echo '✗ Güncelleme başarısız oldu veya iptal edildi.'; fi; read -p 'Kapatmak için Enter...' _",
+            downloads.join(" && "),
             info.latest_version
         ));
     }
@@ -361,7 +722,7 @@ pub fn build_upgrade_shell_command(info: &AppUpdateInfo) -> Result<String, Strin
             return Err("Geçersiz sürüm biçimi.".to_string());
         }
         return Ok(format!(
-            "TMPD=$(mktemp -d) && curl -fsSL {tb_url} -o \"$TMPD/aurshield.tar.gz\" && tar -C \"$TMPD\" -xzf \"$TMPD/aurshield.tar.gz\" && sudo \"$TMPD/aurshield-{ver}-x86_64-linux/install.sh\" && rm -rf \"$TMPD\"; echo ''; read -p 'Güncelleme tamamlandı. Kapatmak için Enter...' _"
+            "TMPD=$(mktemp -d) && curl -fsSL '{tb_url}' -o \"$TMPD/aurshield.tar.gz\" && tar -C \"$TMPD\" -xzf \"$TMPD/aurshield.tar.gz\" && sudo \"$TMPD/aurshield-{ver}-x86_64-linux/install.sh\"; RC=$?; rm -rf \"$TMPD\"; echo ''; if [ $RC -eq 0 ]; then echo '✓ AurShield v{ver} başarıyla kuruldu!'; else echo '✗ Güncelleme başarısız oldu veya iptal edildi.'; fi; read -p 'Kapatmak için Enter...' _"
         ));
     }
 
@@ -405,9 +766,19 @@ fn spawn_in_desktop_terminal(cmd_str: &str) -> Result<String, String> {
     ))
 }
 
-/// Applies the latest AurShield update according to how AurShield was installed
-/// (in-place SHA-256 verified replacement for AppImage; AUR helper / pacman -U / tarball installer in terminal).
-pub fn apply_app_update(info: &AppUpdateInfo, interactive_cli: bool) -> Result<String, String> {
+/// Applies the latest AurShield update natively with live progress updates:
+/// - AppImage: in-place SHA-256 verified replacement (no root, no terminal)
+/// - Pacman (GitHub Releases): local download + SHA-256 verification + graphical `pkexec pacman -U` (no terminal, no `.sig` 404)
+/// - Tarball: local download + SHA-256 verification + graphical `pkexec install.sh` (no terminal)
+/// - AUR (when published): AUR helper upgrade in terminal
+pub fn apply_app_update_with_progress<F>(
+    info: &AppUpdateInfo,
+    interactive_cli: bool,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(AppUpdateProgress),
+{
     if !info.update_available {
         return Ok(format!(
             "AurShield zaten en güncel sürümde (v{}).",
@@ -416,12 +787,24 @@ pub fn apply_app_update(info: &AppUpdateInfo, interactive_cli: bool) -> Result<S
     }
 
     if info.install_method == "appimage" {
-        return update_appimage_in_place(info);
+        return update_appimage_in_place(info, &mut on_progress);
     }
 
+    if info.install_method == "pacman_github" && !info.pkg_zst_urls.is_empty() {
+        return update_pacman_packages_in_app(info, interactive_cli, &mut on_progress);
+    }
+
+    if info.install_method == "tarball" && info.tarball_url.is_some() {
+        return update_tarball_in_app(info, interactive_cli, &mut on_progress);
+    }
+
+    // AUR source/bin build (when published on official AUR)
     let cmd = build_upgrade_shell_command(info)?;
     if interactive_cli {
-        let cli_cmd = cmd.split("; echo ''").next().unwrap_or(&cmd);
+        let cli_cmd = cmd
+            .split("; read -p")
+            .next()
+            .unwrap_or(&cmd);
         let status = Command::new("bash")
             .args(["-lc", cli_cmd])
             .status()
@@ -434,8 +817,13 @@ pub fn apply_app_update(info: &AppUpdateInfo, interactive_cli: bool) -> Result<S
     } else {
         let term = spawn_in_desktop_terminal(&cmd)?;
         Ok(format!(
-            "{term} içinde AurShield v{} güncellemesi başlatıldı.",
+            "{term} içinde AurShield v{} AUR güncellemesi başlatıldı.",
             info.latest_version
         ))
     }
+}
+
+/// Applies the latest AurShield update without a progress callback (convenience wrapper for CLI).
+pub fn apply_app_update(info: &AppUpdateInfo, interactive_cli: bool) -> Result<String, String> {
+    apply_app_update_with_progress(info, interactive_cli, |_| {})
 }

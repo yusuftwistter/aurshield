@@ -1,6 +1,6 @@
 [package]
 name = "aurshield-gui"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "AurShield Tauri v2 masaüstü güvenlik arayüzü (Arch Linux & Arch tabanlı dağıtımlar)"
 license = "MIT"

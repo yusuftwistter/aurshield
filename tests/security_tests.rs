@@ -811,7 +811,11 @@ fn app_update_semver_url_validation_and_upgrade_commands() {
         "https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/aurshield-git-0.1.4-1-x86_64.pkg.tar.zst".into()
     ];
     let gh_cmd = build_upgrade_shell_command(&gh_info).unwrap();
-    assert!(gh_cmd.starts_with("sudo pacman -U --needed https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/"));
+    assert!(gh_cmd.contains("curl -fL --progress-bar 'https://github.com/yusuftwistter/aurshield/releases/download/v0.1.4/aurshield-git-0.1.4-1-x86_64.pkg.tar.zst'"));
+    assert!(gh_cmd.contains("sudo pacman -U --needed \"$TMPD\"/*.pkg.tar.zst"));
+    assert!(gh_cmd.contains("if [ $RC -eq 0 ]"));
+    // Never pass remote URLs directly to pacman -U (prevents Arch RemoteFileSigLevel .sig 404 errors)
+    assert!(!gh_cmd.contains("pacman -U --needed https://"));
 
     // Untrusted URL must be rejected
     gh_info.pkg_zst_urls = vec!["https://attacker.tld/evil.pkg.tar.zst".into()];

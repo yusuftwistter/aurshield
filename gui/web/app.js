@@ -130,6 +130,7 @@ const I18N = {
     setAppUpdateDesc: 'GitHub Releases ve AUR üzerinden yeni AurShield sürümlerini otomatik kontrol eder; isterseniz tek tıkla manuel de kontrol edebilirsiniz.',
     checkAppUpdateBtn: 'Güncelleme Kontrol Et',
     updateNowBtn: 'Şimdi Güncelle',
+    restartAppBtn: 'Uygulamayı Yeniden Başlat',
     setTrayAutostart: 'Bilgisayar Açılışında Arka Planda Gizli Başlat (Sistem Tepsisi)',
     setTrayAutostartDesc: 'Oturum açıldığında AurShield pencere açmadan sağ alttaki sistem tepsisinde otomatik olarak başlar.',
     setMinimizeTray: 'Pencere Kapatılınca Arka Planda Çalışmaya Devam Et',
@@ -289,6 +290,7 @@ const I18N = {
     setAppUpdateDesc: 'Automatically checks GitHub Releases & AUR for newer AurShield versions, or check manually anytime.',
     checkAppUpdateBtn: 'Check for Updates',
     updateNowBtn: 'Update Now',
+    restartAppBtn: 'Restart App',
     setTrayAutostart: 'Start Hidden in System Tray at Login',
     setTrayAutostartDesc: 'Automatically launches AurShield silently in the system tray whenever you sign in.',
     setMinimizeTray: 'Keep Running in System Tray on Close',
@@ -1084,23 +1086,56 @@ async function triggerApplyAppUpdate() {
   if (!invoke || !pendingAppUpdate) return;
   const b1 = document.getElementById('app-update-apply-btn');
   const b2 = document.getElementById('apply-app-update-settings-btn');
+  const r1 = document.getElementById('app-update-restart-btn');
+  const r2 = document.getElementById('restart-app-settings-btn');
+  const bannerText = document.getElementById('app-update-banner-text');
+  const statusDesc = document.getElementById('app-update-status-desc');
   if (b1) b1.disabled = true;
   if (b2) b2.disabled = true;
-  showToast(lang === 'tr' ? `AurShield v${pendingAppUpdate.latest_version} güncelleniyor...` : `Updating to AurShield v${pendingAppUpdate.latest_version}...`);
+  const startMsg = lang === 'tr'
+    ? `AurShield v${pendingAppUpdate.latest_version} indiriliyor ve SHA-256 doğrulanıyor...`
+    : `Downloading and verifying AurShield v${pendingAppUpdate.latest_version}...`;
+  if (bannerText) bannerText.textContent = startMsg;
+  if (statusDesc) statusDesc.textContent = startMsg;
+  showToast(startMsg);
   try {
     const msg = await invoke('apply_app_update_cmd', { info: pendingAppUpdate });
+    if (bannerText) bannerText.textContent = `✓ ${msg}`;
+    if (statusDesc) statusDesc.textContent = `✓ ${msg}`;
     showToast(`✓ ${msg}`);
+    if (msg.includes('yeniden başlat') || msg.includes('SHA-256')) {
+      b1?.classList.add('hidden');
+      b2?.classList.add('hidden');
+      r1?.classList.remove('hidden');
+      r2?.classList.remove('hidden');
+      const badge = document.getElementById('app-update-badge');
+      if (badge) badge.textContent = lang === 'tr' ? 'KURULDU' : 'INSTALLED';
+    }
   } catch (err) {
-    showToast(`${err}`);
+    const errText = `${err}`;
+    if (bannerText) bannerText.textContent = `✕ ${errText}`;
+    if (statusDesc) statusDesc.textContent = `✕ ${errText}`;
+    showToast(errText);
   } finally {
     if (b1) b1.disabled = false;
     if (b2) b2.disabled = false;
   }
 }
 
+async function triggerRestartApp() {
+  if (!invoke) return;
+  try {
+    await invoke('restart_app_cmd');
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
 document.getElementById('check-app-update-btn')?.addEventListener('click', runManualAppUpdateCheck);
 document.getElementById('app-update-apply-btn')?.addEventListener('click', triggerApplyAppUpdate);
 document.getElementById('apply-app-update-settings-btn')?.addEventListener('click', triggerApplyAppUpdate);
+document.getElementById('app-update-restart-btn')?.addEventListener('click', triggerRestartApp);
+document.getElementById('restart-app-settings-btn')?.addEventListener('click', triggerRestartApp);
 document.getElementById('app-update-dismiss-btn')?.addEventListener('click', () => {
   document.getElementById('app-update-banner')?.classList.add('hidden');
 });
@@ -1470,6 +1505,16 @@ window.__TAURI__?.event?.listen?.('app-update-checked', (ev) => {
 
 window.__TAURI__?.event?.listen?.('av-scan-progress', (ev) => {
   if (ev?.payload) updateLiveScanProgress(ev.payload);
+});
+
+window.__TAURI__?.event?.listen?.('app-update-progress', (ev) => {
+  const p = ev?.payload;
+  if (!p || !p.message) return;
+  const label = `${p.message} (${p.percent || 0}%)`;
+  const bannerText = document.getElementById('app-update-banner-text');
+  const statusDesc = document.getElementById('app-update-status-desc');
+  if (bannerText) bannerText.textContent = label;
+  if (statusDesc) statusDesc.textContent = label;
 });
 
 init();
