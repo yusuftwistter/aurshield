@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Status (`v0.1.5`):** AurShield is currently in active **Beta**. All automated security tests (29/29) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+> **Beta Status (`v0.1.8`):** AurShield is currently in active **Beta**. All automated security tests (29/29) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
 >
 > * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
 > * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
