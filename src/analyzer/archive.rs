@@ -3,10 +3,12 @@ use crate::model::{Category, Finding, Severity};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tar::Archive;
 use thiserror::Error;
 
 const MAX_BINARY_SCAN_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB cap per binary
+const MAX_TOTAL_ARCHIVE_ELF_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB decompressed ELF budget per archive during sweeps
 
 #[derive(Debug, Error)]
 pub enum ArchiveError {
@@ -16,8 +18,29 @@ pub enum ArchiveError {
     UnsupportedFormat(String),
 }
 
-/// Inspects a built Arch/CachyOS `.pkg.tar.zst` or `.pkg.tar` archive.
+/// Inspects a built Arch `.pkg.tar.zst` or `.pkg.tar` archive (full single-package scan).
 pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
+    let never_cancel = AtomicBool::new(false);
+    analyze_package_archive_internal(path, &never_cancel, false, true)
+}
+
+/// Fast sweep variant for multi-file antivirus walks: checks `cancel_flag` on every tar entry,
+/// skips duplicate SHA-256 hashing when already verified by the caller, and avoids spawning slow
+/// cold `clamscan` per archive (still uses instant `clamdscan` daemon when active).
+pub fn analyze_package_archive_for_sweep(
+    path: &Path,
+    cancel_flag: &AtomicBool,
+    already_hashed: bool,
+) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
+    analyze_package_archive_internal(path, cancel_flag, already_hashed, false)
+}
+
+fn analyze_package_archive_internal(
+    path: &Path,
+    cancel_flag: &AtomicBool,
+    already_hashed: bool,
+    allow_cold_clamscan: bool,
+) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -28,26 +51,35 @@ pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>
     let (entries, mut findings) =
         if filename.ends_with(".pkg.tar.zst") || filename.ends_with(".tar.zst") {
             let decoder = zstd::stream::read::Decoder::new(file)?;
-            scan_tar_archive(Archive::new(decoder))?
+            scan_tar_archive(Archive::new(decoder), cancel_flag)?
         } else if filename.ends_with(".pkg.tar") || filename.ends_with(".tar") {
-            scan_tar_archive(Archive::new(file))?
+            scan_tar_archive(Archive::new(file), cancel_flag)?
         } else {
             return Err(ArchiveError::UnsupportedFormat(filename.to_string()));
         };
 
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Ok((entries, findings));
+    }
+
     // Check archive SHA-256 against AurShield's embedded local signature DB (zero ClamAV needed)
-    if let Ok(sha256) = crate::analyzer::threat_intel::sha256_file(path) {
-        if let Some(hit) =
-            crate::analyzer::sig_db::check_file_hash_local(&path.display().to_string(), &sha256)
-        {
-            findings.push(hit);
+    if !already_hashed {
+        if let Ok(sha256) = crate::analyzer::threat_intel::sha256_file(path) {
+            if let Some(hit) =
+                crate::analyzer::sig_db::check_file_hash_local(&path.display().to_string(), &sha256)
+            {
+                findings.push(hit);
+            }
         }
     }
 
     // Optional bonus layer: ClamAV (8M+ signatures) if installed and enabled in user settings
     let settings = crate::settings::AppSettings::load();
     if settings.clamav_enabled {
-        findings.extend(crate::analyzer::clamav::scan_path_with_clamav(path));
+        findings.extend(crate::analyzer::clamav::scan_path_with_clamav_opts(
+            path,
+            allow_cold_clamscan,
+        ));
     }
 
     Ok((entries, findings))
@@ -82,13 +114,20 @@ fn is_aurshield_self_binary_entry(norm_path: &str) -> bool {
     )
 }
 
-fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
+fn scan_tar_archive<R: Read>(
+    mut archive: Archive<R>,
+    cancel_flag: &AtomicBool,
+) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
     let mut findings = Vec::new();
     let mut self_binary_heuristic_findings = Vec::new();
     let mut scanned_entries = Vec::new();
     let mut confirmed_aurshield_self_pkg = false;
+    let mut total_elf_bytes_scanned: u64 = 0;
 
     for entry_res in archive.entries()? {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
         let mut entry = entry_res?;
         let path_cow = entry.path()?.to_string_lossy().to_string();
         let norm_path = path_cow.trim_start_matches("./").trim_start_matches('/').to_string();
@@ -183,9 +222,14 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
         }
 
         // 4. Scan executable ELF binaries for high-signal malicious strings & local signatures
-        if entry.header().entry_type().is_file() && size >= 64 && size <= MAX_BINARY_SCAN_BYTES {
+        if entry.header().entry_type().is_file()
+            && size >= 64
+            && size <= MAX_BINARY_SCAN_BYTES
+            && total_elf_bytes_scanned + size <= MAX_TOTAL_ARCHIVE_ELF_BYTES
+        {
             let mut magic = [0u8; 4];
             if entry.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF" {
+                total_elf_bytes_scanned += size;
                 scanned_entries.push(format!("/{norm_path}"));
                 let mut buf = Vec::with_capacity(size as usize);
                 buf.extend_from_slice(&magic);
@@ -228,7 +272,7 @@ fn scan_tar_archive<R: Read>(mut archive: Archive<R>) -> Result<(Vec<String>, Ve
 
 fn scan_elf_bytes(norm_path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
 
     if contains(b"/etc/ld.so.preload") {
         findings.push(Finding {

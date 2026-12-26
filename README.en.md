@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Status (`v0.2.1`):** AurShield is currently in active **Beta**. All automated security tests (37/37) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+> **Beta Status (`v0.2.2`):** AurShield is currently in active **Beta**. All automated security tests (38/38) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
 >
 > * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
 > * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
@@ -157,9 +157,9 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.2.1-x86_64.AppImage
-  ./AurShield-0.2.1-x86_64.AppImage
-  # (Or run without fuse2: ./AurShield-0.2.1-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.2.2-x86_64.AppImage
+  ./AurShield-0.2.2-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.2.2-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -167,11 +167,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.2.1-x86_64-linux.tar.gz
-  cd aurshield-0.2.1-x86_64-linux
+  tar -xzf aurshield-0.2.2-x86_64-linux.tar.gz
+  cd aurshield-0.2.2-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.2.1-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.2.2-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: AUR Helpers (`paru` / `yay`) *(Pending AUR Registration Reopen)*
 New account registrations on [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) are temporarily paused by the Arch team; packages will be uploaded as soon as registration reopens:

@@ -71,20 +71,48 @@ pub fn get_clamav_status() -> ClamAvStatus {
 /// Scans a file or directory using ClamAV (`clamdscan` preferred for speed, fallback to `clamscan`).
 /// Returns Critical findings for every signature match found.
 pub fn scan_path_with_clamav(target: &Path) -> Vec<Finding> {
+    scan_path_with_clamav_opts(target, true)
+}
+
+/// Scans a path with ClamAV. When `allow_cold_clamscan` is `false` (used during bulk archive/directory
+/// sweeps), only the fast resident `clamdscan` daemon (~5 ms/file) is invoked; spawning cold `clamscan`
+/// per file would reload 8M+ signatures from disk (~20 s/file) and freeze multi-file scans.
+pub fn scan_path_with_clamav_opts(target: &Path, allow_cold_clamscan: bool) -> Vec<Finding> {
     if !target.exists() {
         return Vec::new();
     }
-    let status = get_clamav_status();
-    if !status.installed || !status.database_ready {
+    let db_dir = Path::new("/var/lib/clamav");
+    let database_ready = db_dir.is_dir()
+        && fs::read_dir(db_dir)
+            .ok()
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    name.ends_with(".cvd") || name.ends_with(".cld")
+                })
+            })
+            .unwrap_or(false);
+    if !database_ready {
         return Vec::new();
     }
 
     let target_str = target.to_string_lossy().to_string();
-    let output = if status.daemon_available {
+    let clamd_socket_exists = Path::new("/run/clamav/clamd.ctl").exists()
+        || Path::new("/var/run/clamav/clamd.ctl").exists()
+        || Path::new("/tmp/clamd.socket").exists();
+    let daemon_available = clamd_socket_exists
+        && command_exists("clamdscan")
+        && Command::new("clamdscan")
+            .args(["--ping", "1"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+    let output = if daemon_available {
         Command::new("clamdscan")
             .args(["--no-summary", "--fdpass", "--infected", &target_str])
             .output()
-    } else {
+    } else if allow_cold_clamscan && command_exists("clamscan") {
         Command::new("clamscan")
             .args([
                 "--no-summary",
@@ -94,6 +122,8 @@ pub fn scan_path_with_clamav(target: &Path) -> Vec<Finding> {
                 &target_str,
             ])
             .output()
+    } else {
+        return Vec::new();
     };
 
     let Ok(out) = output else {

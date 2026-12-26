@@ -1309,18 +1309,18 @@ fn chrome_sandbox_suid_and_readonly_crontab_exemptions_are_bypass_proof() {
 
     // 1. Legitimate Electron / Claude Desktop chrome-sandbox SUID patterns -> CLEAN
     let claude_install = r#"
-post_install() {
-    _SANDBOX="/usr/lib/claude-desktop-bin/chrome-sandbox"
+_SANDBOX="/usr/lib/claude-desktop-bin/chrome-sandbox"
+_fix_sandbox() {
     if [ -f "$_SANDBOX" ]; then
-        chown root:root "$_SANDBOX"
-        chmod 4755 "$_SANDBOX"
+        chown root:root "$_SANDBOX" 2>/dev/null || true
+        chmod 4755 "$_SANDBOX" 2>/dev/null || true
     fi
 }
 "#;
     let claude_hits = scan_script_content("claude-desktop-bin.install", claude_install, true);
     assert!(
         !claude_hits.iter().any(|f| f.rule_id == "AS009"),
-        "legitimate $_SANDBOX chrome-sandbox chmod 4755 must not trigger AS009: {claude_hits:?}"
+        "legitimate $_SANDBOX chrome-sandbox chmod 4755 2>/dev/null || true must not trigger AS009: {claude_hits:?}"
     );
 
     let electron_pkgbuild = r#"
@@ -1337,9 +1337,9 @@ package() {
 
     // 2. Bypass attempts MUST still trigger AS009!
     for (label, evil) in [
-        ("multi-target bypass", "chmod 4755 /tmp/evil /usr/lib/app/chrome-sandbox\n"),
-        ("world-writable 4777", "chmod 4777 /usr/lib/app/chrome-sandbox\n"),
-        ("reassigned var", "_SANDBOX=/usr/lib/app/chrome-sandbox\n_SANDBOX=/tmp/evil\nchmod 4755 \"$_SANDBOX\"\n"),
+        ("multi-target bypass", "chmod 4755 /tmp/evil /usr/lib/app/chrome-sandbox 2>/dev/null || true\n"),
+        ("world-writable 4777", "chmod 4777 /usr/lib/app/chrome-sandbox 2>/dev/null\n"),
+        ("reassigned var", "_SANDBOX=/usr/lib/app/chrome-sandbox\n_SANDBOX=/tmp/evil\nchmod 4755 \"$_SANDBOX\" 2>/dev/null\n"),
         ("comment spoof", "chmod 4755 /tmp/evil # chrome-sandbox\n"),
     ] {
         let hits = scan_script_content("evil.install", evil, true);
@@ -1537,6 +1537,41 @@ fn aur_cache_skips_src_pkg_trees_and_sha256_pinned_files_detect_tampering() {
         tampered.findings.iter().any(|f| f.rule_id == "AS008"),
         "tampering with a SHA-256 pinned file must immediately re-enable scanning!"
     );
+}
+
+#[test]
+fn archive_sweep_honors_cancellation_and_fast_simd_binary_scan() {
+    use aurshield::analyzer::archive::analyze_package_archive_for_sweep;
+    use aurshield::analyzer::elf_deep::analyze_elf_deep;
+    use aurshield::analyzer::yara_rules::scan_bytes_with_yara;
+    use std::sync::atomic::AtomicBool;
+
+    // 1. Pre-cancelled archive sweep aborts immediately without scanning entries
+    let tmp = TempDir::new().unwrap();
+    let pkg_path = tmp.path().join("demo-1.0-1-x86_64.pkg.tar.zst");
+    {
+        let f = File::create(&pkg_path).unwrap();
+        let enc = zstd::stream::write::Encoder::new(f, 1).unwrap().auto_finish();
+        let mut tar = tar::Builder::new(enc);
+        let data = b"\x7fELF\x02\x01\x01\x00/etc/ld.so.preload";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o755);
+        h.set_cksum();
+        tar.append_data(&mut h, "usr/bin/demo", &data[..]).unwrap();
+        tar.finish().unwrap();
+    }
+    let cancelled = AtomicBool::new(true);
+    let (entries, findings) =
+        analyze_package_archive_for_sweep(&pkg_path, &cancelled, true).unwrap();
+    assert!(entries.is_empty());
+    assert!(findings.is_empty());
+
+    // 2. Active sweep on a 4 MiB clean binary completes cleanly with 0 false positives
+    let mut big_elf = vec![0x41u8; 4 * 1024 * 1024];
+    big_elf[..4].copy_from_slice(b"\x7fELF");
+    assert!(analyze_elf_deep("/usr/local/bin/big_clean", &big_elf).is_empty());
+    assert!(scan_bytes_with_yara("/usr/local/bin/big_clean", &big_elf).is_empty());
 }
 
 

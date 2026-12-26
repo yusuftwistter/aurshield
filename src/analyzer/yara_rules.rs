@@ -12,6 +12,7 @@ pub const BUILTIN_RULES_VERSION: u32 = 2;
 pub enum YaraPatternKind {
     Literal {
         needle: Vec<u8>,
+        lower_needle: Vec<u8>,
         nocase: bool,
     },
     Regex {
@@ -52,17 +53,25 @@ pub struct YaraRule {
 
 impl YaraRule {
     pub fn matches(&self, data: &[u8]) -> Option<String> {
+        let mut lower_cache: Option<Vec<u8>> = None;
+        self.matches_with_cache(data, &mut lower_cache)
+    }
+
+    pub fn matches_with_cache(
+        &self,
+        data: &[u8],
+        lower_cache: &mut Option<Vec<u8>>,
+    ) -> Option<String> {
         if self.strings.is_empty() {
             return None;
         }
-        let mut lower_cache: Option<Vec<u8>> = None;
         let mut pat_cache: Vec<Option<Option<String>>> = vec![None; self.strings.len()];
         let mut evidence: Vec<String> = Vec::new();
 
         if self.eval_condition(
             &self.condition,
             data,
-            &mut lower_cache,
+            lower_cache,
             &mut pat_cache,
             &mut evidence,
         ) {
@@ -97,13 +106,16 @@ impl YaraRule {
         }
         let pat = &self.strings[idx];
         let result = match &pat.kind {
-            YaraPatternKind::Literal { needle, nocase } => {
+            YaraPatternKind::Literal {
+                needle,
+                lower_needle,
+                nocase,
+            } => {
                 let hit = if *nocase {
-                    let hay = lower_cache
-                        .get_or_insert_with(|| data.iter().map(|b| b.to_ascii_lowercase()).collect());
-                    let lower_needle: Vec<u8> =
-                        needle.iter().map(|b| b.to_ascii_lowercase()).collect();
-                    contains_subslice(hay, &lower_needle)
+                    let hay = lower_cache.get_or_insert_with(|| {
+                        data.iter().map(|b| b.to_ascii_lowercase()).collect()
+                    });
+                    contains_subslice(hay, lower_needle)
                 } else {
                     contains_subslice(data, needle)
                 };
@@ -289,7 +301,7 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
-    haystack.windows(needle.len()).any(|w| w == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }
 
 /// Parses optional `// aurshield-rules-version: N` header comment (defaults to 1).
@@ -343,10 +355,16 @@ fn parse_yara_pattern(id: String, rhs: &str) -> Option<YaraStringPattern> {
         if out.is_empty() {
             return None;
         }
+        let lower_needle = if nocase {
+            out.iter().map(|b| b.to_ascii_lowercase()).collect()
+        } else {
+            Vec::new()
+        };
         return Some(YaraStringPattern {
             id,
             kind: YaraPatternKind::Literal {
                 needle: out,
+                lower_needle,
                 nocase,
             },
         });
@@ -756,11 +774,12 @@ pub fn scan_bytes_with_yara(filename: &str, data: &[u8]) -> Vec<Finding> {
 pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let is_legit_sandbox = crate::analyzer::elf_deep::is_legitimate_sandbox_binary(filename);
+    let mut lower_cache: Option<Vec<u8>> = None;
     for rule in rules {
         if rule.id == "YARA005" && is_legit_sandbox {
             continue;
         }
-        if let Some(matched) = rule.matches(data) {
+        if let Some(matched) = rule.matches_with_cache(data, &mut lower_cache) {
             findings.push(Finding {
                 rule_id: rule.id.clone(),
                 severity: rule.severity,

@@ -570,6 +570,34 @@ fn is_safe_suid_sandbox_mode(mode: &str) -> bool {
     false
 }
 
+fn strip_shell_redirections(args: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut skip_next = false;
+    for tok in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let s = tok.as_str();
+        // Standalone redirection operators whose next token is the redirection target
+        if matches!(s, ">" | ">>" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>" | "<") {
+            skip_next = true;
+            continue;
+        }
+        // Combined redirection tokens (e.g. `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`)
+        if s.starts_with("2>")
+            || s.starts_with("1>")
+            || s.starts_with("&>")
+            || s.starts_with('>')
+            || s.starts_with('<')
+        {
+            continue;
+        }
+        out.push(s);
+    }
+    out
+}
+
 /// Returns `true` ONLY when every SUID `chmod` invocation on `code_part` exclusively targets
 /// Chromium/Electron's standard `chrome-sandbox` with a safe non-world-writable mode.
 fn is_safe_chrome_sandbox_chmod(
@@ -608,7 +636,7 @@ fn is_safe_chrome_sandbox_chmod(
         if !is_safe_suid_sandbox_mode(mode) {
             return false;
         }
-        let targets = &rest[idx + 1..];
+        let targets = strip_shell_redirections(&rest[idx + 1..]);
         if targets.is_empty() {
             return false;
         }

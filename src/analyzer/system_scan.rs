@@ -1,4 +1,4 @@
-use crate::analyzer::archive::analyze_package_archive;
+use crate::analyzer::archive::analyze_package_archive_for_sweep;
 use crate::analyzer::quarantine::{append_history, ScanHistoryEntry};
 use crate::analyzer::reputation::analyze_reputation;
 use crate::analyzer::rules::{scan_script_content, truncate_snippet};
@@ -829,6 +829,9 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     }
 
     state.files_scanned += 1;
+    if state.files_scanned % 30 == 0 && state.progress_pct < 98 {
+        state.progress_pct += 1;
+    }
     state.emit_progress(&display_path, state.files_scanned == 1);
     let start_idx = state.findings.len();
 
@@ -854,9 +857,11 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         }
     }
 
-    // 1. Arch/CachyOS package archive (.pkg.tar.zst)
+    // 1. Arch package archive (.pkg.tar.zst) — cancellable fast sweep without per-file cold clamscan
     if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
-        if let Ok((_entries, mut found)) = analyze_package_archive(path) {
+        if let Ok((_entries, mut found)) =
+            analyze_package_archive_for_sweep(path, &state.cancel_flag, file_sha256.is_some())
+        {
             for f in &mut found {
                 f.file = Some(display_path.clone());
             }
@@ -884,11 +889,13 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
                             state.findings.push(f);
                         }
                     }
+                    // Cap lossy UTF-8 IOC regex sweep on raw binaries to 2 MiB to prevent 60-96 MiB allocations on AppImages
+                    let ioc_slice = &bytes[..bytes.len().min(2 * 1024 * 1024)];
                     state
                         .findings
                         .extend(crate::analyzer::sig_db::check_text_iocs_local(
                             &display_path,
-                            &String::from_utf8_lossy(&bytes),
+                            &String::from_utf8_lossy(ioc_slice),
                         ));
                     if state.settings.yara_enabled {
                         state
@@ -964,7 +971,7 @@ fn scan_desktop_entry(filepath: &str, content: &str) -> Vec<Finding> {
 }
 
 fn scan_elf_standalone(state: &mut ScanState, filepath: &str, bytes: &[u8]) {
-    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
 
     if contains(b"/etc/ld.so.preload") {
         state.findings.push(Finding {

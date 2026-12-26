@@ -40,11 +40,7 @@ fn embedded_ipv4_regex() -> &'static Regex {
 /// - Embedded raw public IPv4 C2 URLs
 pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let contains = |needle: &[u8]| {
-        !needle.is_empty()
-            && bytes.len() >= needle.len()
-            && bytes.windows(needle.len()).any(|w| w == needle)
-    };
+    let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
 
     // 1. /etc/ld.so.preload userland rootkit reference
     if contains(b"/etc/ld.so.preload") {
