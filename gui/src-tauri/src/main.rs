@@ -14,6 +14,29 @@ use std::process::Command;
 struct GuiScanResponse {
     report: ScanReport,
     files: BTreeMap<String, String>,
+    installed_version: Option<String>,
+}
+
+fn query_installed_pacman_version(pkg: &str) -> Option<String> {
+    let trimmed = pkg.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '@'))
+    {
+        return None;
+    }
+    let out = Command::new("pacman").args(["-Q", trimmed]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +104,11 @@ async fn scan_aur_package_cmd(package: String) -> Result<GuiScanResponse, String
                     files.insert(fname, content);
                 }
             }
-            return Ok(GuiScanResponse { report, files });
+            return Ok(GuiScanResponse {
+                report,
+                files,
+                installed_version: None,
+            });
         }
 
         let client = AurClient::new().map_err(|e| e.to_string())?;
@@ -89,6 +116,8 @@ async fn scan_aur_package_cmd(package: String) -> Result<GuiScanResponse, String
         let scanned_files: Vec<String> = fetched.files.keys().cloned().collect();
         let (_parsed, mut findings) = pkgbuild::analyze_package_files(&fetched.files);
         findings.extend(reputation::analyze_reputation(&fetched.info));
+        let installed_version = query_installed_pacman_version(&fetched.info.name)
+            .or_else(|| query_installed_pacman_version(&pkg));
 
         let report = ScanReport::from_findings(
             fetched.info.name.clone(),
@@ -101,6 +130,7 @@ async fn scan_aur_package_cmd(package: String) -> Result<GuiScanResponse, String
         Ok(GuiScanResponse {
             report,
             files: fetched.files,
+            installed_version,
         })
     })
     .await

@@ -97,6 +97,8 @@ const I18N = {
     whyThisResult: 'İnceleme Özeti',
     advancedSourceBtn: 'Gelişmiş: Kurulum Kodunu Gör',
     noScanYet: 'Henüz bir uygulama taranmadı.',
+    scanEmptyTitle: 'Tarama için bir AUR uygulaması arayın',
+    scanEmptyDesc: 'AurShield uygulamanın indirme kaynağını, PKGBUILD kodunu, topluluk güvenini ve sisteminizde kurulu olup olmadığını sizin yerinize denetler.',
     updatesTitle: 'Güncelleme Kalkanı',
     updatesSubtitle: 'Bekleyen uygulama güncellemelerinde şüpheli kaynak değişikliği veya sonradan eklenen zararlı kod olup olmadığını denetler.',
     scanUpdatesBtn: 'Güncellemeleri Denetle',
@@ -272,6 +274,8 @@ const I18N = {
     whyThisResult: 'Review Summary',
     advancedSourceBtn: 'Advanced: View Install Script',
     noScanYet: 'No application scanned yet.',
+    scanEmptyTitle: 'Search an AUR app to inspect',
+    scanEmptyDesc: 'AurShield audits the download source, PKGBUILD script, community trust, and whether the package is already installed on your system.',
     updatesTitle: 'Update Shield',
     updatesSubtitle: 'Checks pending updates for sudden download domain changes or newly injected malware.',
     scanUpdatesBtn: 'Check Pending Updates',
@@ -992,6 +996,10 @@ document.getElementById('av-cancel-btn')?.addEventListener('click', async () => 
 });
 
 document.getElementById('av-rescan-btn')?.addEventListener('click', () => startAntivirusScan(lastAvScanMode));
+document.getElementById('av-close-result-btn')?.addEventListener('click', () => {
+  lastAvReport = null;
+  document.getElementById('av-result-card')?.classList.add('hidden');
+});
 document.getElementById('av-copy-report-btn')?.addEventListener('click', async () => {
   if (!lastAvReport) return;
   const r = lastAvReport;
@@ -1053,13 +1061,24 @@ function updateTrustPillars(report) {
   else setP('pillar-integrity', 'ok', tr ? '✓ Doğrulandı' : '✓ Verified');
 }
 
+function clearAurScanResult() {
+  lastScan = null;
+  document.getElementById('verdict-card')?.classList.add('hidden');
+  document.getElementById('scan-empty-card')?.classList.remove('hidden');
+  const inp = document.getElementById('pkg-input');
+  if (inp) inp.value = '';
+}
+
 function renderScanResult(data) {
   lastScan = data;
   const { report } = data;
+  const tr = lang === 'tr';
   const trustScore = Math.max(0, 100 - report.score);
   const vi = verdictInfo(report.verdict, report.target);
 
-  document.getElementById('verdict-card').className = `verdict-card ${vi.cardClass}`;
+  document.getElementById('scan-empty-card')?.classList.add('hidden');
+  const verdictCard = document.getElementById('verdict-card');
+  verdictCard.className = `verdict-card ${vi.cardClass}`;
   const circumference = 2 * Math.PI * 42;
   const arc = document.getElementById('trust-arc');
   const ratio = report.verdict === 'critical' || report.verdict === 'high' ? 1 : Math.max(0.15, trustScore / 100);
@@ -1070,13 +1089,37 @@ function renderScanResult(data) {
   const pill = document.getElementById('verdict-pill');
   pill.textContent = vi.pill;
   pill.className = `badge ${vi.pillClass}`;
+
+  const installedVer = (data.installed_version || '').trim() || null;
+  const aurVer = report.aur_info?.Version || null;
+  const isInstalled = Boolean(installedVer);
+  const hasUpdate = Boolean(isInstalled && aurVer && installedVer !== aurVer);
+
+  const instPill = document.getElementById('installed-pill');
+  if (instPill) {
+    if (hasUpdate) {
+      instPill.textContent = tr
+        ? `↑ Kurulu: ${installedVer} → ${aurVer}`
+        : `↑ Installed: ${installedVer} → ${aurVer}`;
+      instPill.className = 'badge badge-info';
+    } else if (isInstalled) {
+      instPill.textContent = tr ? `✓ Kurulu (${installedVer})` : `✓ Installed (${installedVer})`;
+      instPill.className = 'badge badge-safe';
+    } else {
+      instPill.className = 'badge badge-info hidden';
+    }
+  }
+
   document.getElementById('verdict-headline').textContent = vi.headline;
   document.getElementById('verdict-sub').textContent = vi.sub;
 
   const metaEl = document.getElementById('verdict-meta');
   if (report.aur_info) {
-    const m = report.aur_info.Maintainer || (lang === 'tr' ? 'Bakımcısı yok' : 'No maintainer');
-    metaEl.innerHTML = `<span>${lang === 'tr' ? 'Sürüm' : 'Version'}: <strong>${escapeHtml(report.aur_info.Version)}</strong></span><span>·</span><span>${lang === 'tr' ? 'Bakımcı' : 'Maintainer'}: <strong>${escapeHtml(m)}</strong></span><span>·</span><span>${lang === 'tr' ? 'Oy' : 'Votes'}: <strong>${report.aur_info.NumVotes}</strong></span>`;
+    const m = report.aur_info.Maintainer || (tr ? 'Bakımcısı yok' : 'No maintainer');
+    const instMeta = isInstalled
+      ? `<span>·</span><span>${tr ? 'Kurulu' : 'Installed'}: <strong style="color:var(--success);">${escapeHtml(installedVer)}</strong></span>`
+      : '';
+    metaEl.innerHTML = `<span>${tr ? 'Sürüm' : 'Version'}: <strong>${escapeHtml(report.aur_info.Version)}</strong></span>${instMeta}<span>·</span><span>${tr ? 'Bakımcı' : 'Maintainer'}: <strong>${escapeHtml(m)}</strong></span><span>·</span><span>${tr ? 'Oy' : 'Votes'}: <strong>${report.aur_info.NumVotes}</strong></span>`;
   } else metaEl.textContent = '';
 
   updateTrustPillars(report);
@@ -1089,13 +1132,30 @@ function renderScanResult(data) {
       p => p.toLowerCase() === report.target.toLowerCase()
     );
     trustBtn.textContent = isTrusted
-      ? (lang === 'tr' ? '✓ Güvenilenlerde' : '✓ Trusted')
-      : (lang === 'tr' ? 'Bu Uygulamaya Güven' : 'Trust This App');
+      ? (tr ? '✓ Güvenilenlerde' : '✓ Trusted')
+      : (tr ? 'Bu Uygulamaya Güven' : 'Trust This App');
   }
 
   const installBtn = document.getElementById('launch-install-btn');
   installBtn.disabled = !report.aur_info;
-  if (report.verdict === 'critical' || report.verdict === 'high') {
+  const isRisky = report.verdict === 'critical' || report.verdict === 'high';
+  if (hasUpdate) {
+    if (isRisky) {
+      installBtn.className = 'btn btn-danger';
+      installBtn.textContent = tr ? 'Güncelleme Engellendi' : 'Update Blocked';
+    } else {
+      installBtn.className = 'btn btn-primary';
+      installBtn.textContent = tr ? 'Güvenle Güncelle' : 'Update Safely';
+    }
+  } else if (isInstalled) {
+    if (isRisky) {
+      installBtn.className = 'btn btn-danger';
+      installBtn.textContent = tr ? '⚠ Kurulu (Riskli) · Yeniden Kur' : '⚠ Installed (Risky) · Reinstall';
+    } else {
+      installBtn.className = 'btn';
+      installBtn.textContent = tr ? '✓ Kurulu · Yeniden Kur' : '✓ Installed · Reinstall';
+    }
+  } else if (isRisky) {
     installBtn.className = 'btn btn-danger';
     installBtn.textContent = t('blockedInstallBtn');
   } else {
@@ -1105,6 +1165,11 @@ function renderScanResult(data) {
 
   renderPlainReasons(document.getElementById('findings-list'), report.findings, false);
 }
+
+document.getElementById('scan-close-result-btn')?.addEventListener('click', clearAurScanResult);
+document.getElementById('diff-close-btn')?.addEventListener('click', () => {
+  document.getElementById('diff-card')?.classList.add('hidden');
+});
 
 async function runAurScan(pkgName) {
   switchView('scan');
@@ -1929,9 +1994,17 @@ document.getElementById('hash-check-btn').addEventListener('click', async () => 
   try {
     const s = await invoke('check_file_hash_cmd', { filePath });
     const danger = s.findings && s.findings.length > 0;
-    box.innerHTML = `<div class="reason-head"><h5 class="reason-title" style="color:${danger ? 'var(--error)' : 'var(--success)'};">${danger ? '⚠ Tehlikeli dosya eşleşmesi!' : '✓ Bilinen zararlı kaydı bulunamadı'}</h5><span class="badge ${danger ? 'badge-danger' : 'badge-safe'}">${danger ? 'TEHLİKELİ' : 'TEMİZ'}</span></div><p class="reason-explain">MalwareBazaar: <strong>${escapeHtml(s.malwarebazaar_status)}</strong> · VirusTotal: <strong>${escapeHtml(s.virustotal_status)}</strong></p><details class="tech-drawer"><summary>SHA-256</summary><pre class="code-box">${escapeHtml(s.sha256)}</pre></details>`;
+    box.innerHTML = `<div class="reason-head"><h5 class="reason-title" style="color:${danger ? 'var(--error)' : 'var(--success)'};">${danger ? '⚠ Tehlikeli dosya eşleşmesi!' : '✓ Bilinen zararlı kaydı bulunamadı'}</h5><div style="display:flex;align-items:center;gap:8px;"><span class="badge ${danger ? 'badge-danger' : 'badge-safe'}">${danger ? 'TEHLİKELİ' : 'TEMİZ'}</span><button type="button" class="btn-icon-close hash-close-btn" aria-label="Kapat" title="Kapat">✕</button></div></div><p class="reason-explain">MalwareBazaar: <strong>${escapeHtml(s.malwarebazaar_status)}</strong> · VirusTotal: <strong>${escapeHtml(s.virustotal_status)}</strong></p><details class="tech-drawer"><summary>SHA-256</summary><pre class="code-box">${escapeHtml(s.sha256)}</pre></details>`;
+    box.querySelector('.hash-close-btn')?.addEventListener('click', () => {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    });
   } catch (err) {
-    box.innerHTML = `<span style="color:var(--error);">${escapeHtml(err)}</span>`;
+    box.innerHTML = `<div class="reason-head"><span style="color:var(--error);">${escapeHtml(err)}</span><button type="button" class="btn-icon-close hash-close-btn" aria-label="Kapat" title="Kapat">✕</button></div>`;
+    box.querySelector('.hash-close-btn')?.addEventListener('click', () => {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    });
   }
 });
 
@@ -1947,8 +2020,17 @@ document.getElementById('custom-scan-btn').addEventListener('click', async () =>
     pill.textContent = `${Math.max(0, 100 - report.score)}/100 · ${vi.pill}`;
     pill.className = `badge ${vi.pillClass}`;
     pill.classList.remove('hidden');
+    document.getElementById('custom-close-btn')?.classList.remove('hidden');
     renderPlainReasons(document.getElementById('custom-findings'), report.findings, false);
   } catch (err) { showToast(`${err}`); }
+});
+
+document.getElementById('custom-close-btn')?.addEventListener('click', () => {
+  lastCustomReport = null;
+  document.getElementById('custom-pill')?.classList.add('hidden');
+  document.getElementById('custom-close-btn')?.classList.add('hidden');
+  const box = document.getElementById('custom-findings');
+  if (box) box.innerHTML = '';
 });
 
 async function refreshHookPreview() {

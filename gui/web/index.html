@@ -82,7 +82,7 @@
           <div id="sidebar-status-sub" style="font-size:12px;color:var(--muted);">Arch Linux · pacman</div>
         </div>
         <div class="sidebar-meta">
-          <span>AurShield v0.2.2 (Beta)</span>
+          <span>AurShield v0.2.3 (Beta)</span>
           <button id="lang-btn" type="button" class="lang-switch" aria-label="Change language">TR / EN</button>
         </div>
       </div>
@@ -291,9 +291,10 @@
               <h3 id="av-result-title" class="verdict-headline" style="margin-top:6px;">Hiçbir zararlı yazılım bulunmadı</h3>
               <p id="av-result-stats" class="verdict-sub">0 dosya tarandı · 0 uygulama denetlendi · 0 ms</p>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button id="av-rescan-btn" type="button" class="btn btn-sm" data-i18n="rescanBtn">Tekrar Tara</button>
               <button id="av-copy-report-btn" type="button" class="btn btn-sm" data-i18n="copyReportBtn">Raporu Kopyala</button>
+              <button id="av-close-result-btn" type="button" class="btn-icon-close" aria-label="Sonucu kapat" title="Sonucu kapat">✕</button>
             </div>
           </div>
           <details id="av-details-drawer" class="tech-drawer" style="margin:6px 0 4px;">
@@ -317,7 +318,7 @@
 
         <form id="scan-form" class="search-box">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="pkg-input" type="text" value="paru-bin" placeholder="AUR uygulama adı yazın (örn: google-chrome, paru-bin, visual-studio-code-bin)..." />
+          <input id="pkg-input" type="text" placeholder="AUR uygulama adı yazın (örn: google-chrome, paru-bin, visual-studio-code-bin)..." />
           <button id="scan-btn" type="submit" class="btn btn-primary" data-i18n="scanAction">Tara</button>
         </form>
 
@@ -333,7 +334,15 @@
 
         <div style="height:18px"></div>
 
-        <div id="verdict-card" class="verdict-card state-safe">
+        <div id="scan-empty-card" class="card scan-empty-card">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L4 5.5v6.2c0 5.1 3.4 9.7 8 11.3 4.6-1.6 8-6.2 8-11.3V5.5L12 2z"/><path d="m9 12 2 2 4-4"/></svg>
+          <div>
+            <strong style="color:var(--fg);font-size:14px;" data-i18n="scanEmptyTitle">Tarama için bir AUR uygulaması arayın</strong>
+            <div style="margin-top:3px;" data-i18n="scanEmptyDesc">AurShield uygulamanın indirme kaynağını, PKGBUILD kodunu, topluluk güvenini ve sisteminizde kurulu olup olmadığını sizin yerinize denetler.</div>
+          </div>
+        </div>
+
+        <div id="verdict-card" class="verdict-card state-safe hidden">
           <div class="verdict-header">
             <div class="verdict-main">
               <div class="safety-ring" aria-hidden="true">
@@ -348,17 +357,23 @@
               </div>
 
               <div style="min-width:0;">
-                <span id="verdict-pill" class="badge badge-safe">GÜVENLE KURABİLİRSİNİZ</span>
+                <div class="verdict-badges-row">
+                  <span id="verdict-pill" class="badge badge-safe">GÜVENLE KURABİLİRSİNİZ</span>
+                  <span id="installed-pill" class="badge badge-info hidden">✓ Kurulu</span>
+                </div>
                 <h3 id="verdict-headline" class="verdict-headline" style="margin-top:6px;">Tarama için bir uygulama seçin</h3>
                 <p id="verdict-sub" class="verdict-sub">AurShield uygulamanın indirme adresini, kurulum adımlarını ve topluluk güvenilirliğini sizin yerinize inceler.</p>
                 <div id="verdict-meta" class="verdict-app-meta"></div>
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:8px;min-width:190px;">
-              <button id="launch-install-btn" type="button" class="btn btn-primary" disabled data-i18n="safeInstallBtn">Güvenle Kur</button>
-              <button id="inspect-diff-btn" type="button" class="btn btn-sm" disabled data-i18n="checkLastChange">Son Güncelleme Farkına Bak</button>
-              <button id="trust-pkg-btn" type="button" class="btn btn-sm" disabled data-i18n="trustAppBtn">Bu Uygulamaya Güven</button>
+            <div style="display:flex;align-items:flex-start;gap:10px;">
+              <div style="display:flex;flex-direction:column;gap:8px;min-width:190px;">
+                <button id="launch-install-btn" type="button" class="btn btn-primary" disabled data-i18n="safeInstallBtn">Güvenle Kur</button>
+                <button id="inspect-diff-btn" type="button" class="btn btn-sm" disabled data-i18n="checkLastChange">Son Güncelleme Farkına Bak</button>
+                <button id="trust-pkg-btn" type="button" class="btn btn-sm" disabled data-i18n="trustAppBtn">Bu Uygulamaya Güven</button>
+              </div>
+              <button id="scan-close-result-btn" type="button" class="btn-icon-close" aria-label="Sorguyu kapat" title="Sorguyu kapat">✕</button>
             </div>
           </div>
 
@@ -430,7 +445,10 @@
               <h3 id="diff-title" style="margin:0;font-size:15px;">Güncelleme Değişiklik Özeti</h3>
               <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);" data-i18n="diffExplain">Önceki sürüm ile yeni sürüm arasındaki güvenlik farkları:</p>
             </div>
-            <span id="diff-verdict" class="badge badge-safe">Güvenli Güncelleme</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span id="diff-verdict" class="badge badge-safe">Güvenli Güncelleme</span>
+              <button id="diff-close-btn" type="button" class="btn-icon-close" aria-label="Fark görünümünü kapat" title="Kapat">✕</button>
+            </div>
           </div>
           <div id="diff-findings" class="reasons-list"></div>
           <details class="tech-drawer" style="margin-top:12px;">
@@ -513,6 +531,7 @@
                 </select>
                 <button id="custom-scan-btn" type="button" class="btn btn-primary btn-sm" data-i18n="runScriptCheck">Betiği Tara</button>
                 <span id="custom-pill" class="badge badge-info hidden"></span>
+                <button id="custom-close-btn" type="button" class="btn-icon-close hidden" aria-label="Sonucu kapat" title="Sonucu kapat">✕</button>
               </div>
               <textarea id="custom-code" class="field-textarea" spellcheck="false">pkgname=example-bin
 pkgver=1.0.0
