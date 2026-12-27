@@ -103,6 +103,17 @@
         </div>
       </div>
 
+      <!-- Protection Paused Banner -->
+      <div id="pause-banner" class="card pause-banner hidden" role="status">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <span class="badge badge-warn" id="pause-badge" data-i18n="pausedBadge">DURAKLATILDI</span>
+          <span id="pause-banner-text" style="font-size:13px;font-weight:500;"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button id="pause-banner-resume-btn" type="button" class="btn btn-primary btn-sm" data-i18n="resumeProtectionBtn">Korumayı Sürdür</button>
+        </div>
+      </div>
+
       <!-- VIEW 1: OVERVIEW (HOME) -->
       <section id="view-home" class="view-section" aria-labelledby="home-heading">
         <header class="page-header">
@@ -128,6 +139,23 @@
           <div class="hero-actions">
             <button id="home-quick-av-btn" type="button" class="btn btn-primary" data-i18n="ctaQuickAv">Hızlı Virüs Taraması</button>
             <button type="button" class="btn" data-jump="scan" data-i18n="ctaScanApp">AUR Uygulaması Tara</button>
+            <button id="pause-protection-btn" type="button" class="btn btn-sm" data-i18n="pauseProtectionBtn">Korumayı Duraklat</button>
+            <button id="resume-protection-btn" type="button" class="btn btn-primary btn-sm hidden" data-i18n="resumeProtectionBtn">Korumayı Sürdür</button>
+          </div>
+        </div>
+
+        <div id="home-update-card" class="card home-update-card">
+          <div class="home-update-info">
+            <span class="badge badge-info" data-i18n="updateBadge">GÜNCELLEME</span>
+            <div>
+              <strong id="home-version-label">AurShield</strong>
+              <p id="home-update-status-desc" class="setting-desc" style="margin:2px 0 0;" data-i18n="homeUpdateDesc">AurShield sürümünü GitHub &amp; AUR üzerinden denetleyin.</p>
+            </div>
+          </div>
+          <div class="home-update-actions">
+            <button id="home-check-update-btn" type="button" class="btn btn-primary btn-sm" data-i18n="checkUpdateBtn">Denetle</button>
+            <button id="home-apply-update-btn" type="button" class="btn btn-primary btn-sm hidden" data-i18n="updateNowBtn">Şimdi Güncelle</button>
+            <button id="home-restart-btn" type="button" class="btn btn-primary btn-sm hidden" data-i18n="restartAppBtn">Uygulamayı Yeniden Başlat</button>
           </div>
         </div>
 
@@ -855,6 +883,26 @@ prepare() {
       <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px;">
         <button value="cancel" autofocus class="btn" data-i18n="cancelDeleteBtn">Vazgeç</button>
         <button value="confirm" class="btn btn-danger" data-i18n="confirmClearHistoryBtn">Tüm Geçmişi Temizle</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal: Pause Protection -->
+  <dialog id="pause-dialog" closedby="any" aria-labelledby="pause-dialog-title">
+    <div class="dialog-inner">
+      <h1 id="pause-dialog-title" style="margin:0;font-size:17px;" data-i18n="pauseDialogTitle">Korumayı Duraklat</h1>
+      <p style="margin:0;font-size:13.5px;color:var(--fg-soft);" data-i18n="pauseDialogDesc">
+        Koruma seçtiğiniz süre boyunca duraklatılır; kurulum kalkanı engelleme yapmaz, gerçek zamanlı izleme ve otomatik tarama çalışmaz. Dilediğiniz an "Korumayı Sürdür" ile geri açabilirsiniz.
+      </p>
+      <div class="pause-options">
+        <button type="button" class="btn pause-option" data-pause-mode="timed" data-pause-minutes="15" data-i18n="pause15">15 dakika</button>
+        <button type="button" class="btn pause-option" data-pause-mode="timed" data-pause-minutes="60" data-i18n="pause60">1 saat</button>
+        <button type="button" class="btn pause-option" data-pause-mode="timed" data-pause-minutes="1440" data-i18n="pause1440">24 saat</button>
+        <button type="button" class="btn pause-option" data-pause-mode="until_reboot" data-i18n="pauseUntilReboot">Bilgisayar açılana kadar</button>
+        <button type="button" class="btn pause-option" data-pause-mode="until_resume" data-i18n="pauseUntilResume">Ben açana kadar</button>
+      </div>
+      <form method="dialog" style="display:flex;justify-content:flex-end;gap:10px;">
+        <button value="cancel" autofocus class="btn" data-i18n="pauseCancelBtn">Vazgeç</button>
       </form>
     </div>
   </dialog>

@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Aşamasında (`v0.3.2`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (56/56) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+> **Beta Aşamasında (`v0.3.3`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (63/63) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
 >
 > * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
 > * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
@@ -146,6 +146,7 @@ flowchart LR
 > **%100 Bağımsız & Güvenli Çalışma:**
 > - **Ek paket gerekmez:** ClamAV veya bubblewrap kurmadan yerleşik **197.000+ imzalı** veritabanı, 14 YARA kuralı, deobfuscation ön katmanı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı, inotify tabanlı gerçek zamanlı izleme ve dahili Linux namespace sandbox kutudan çıktığı anda çalışır.
 > - **Geniş tarama kapsamı:** Metin taraması `.sh/.bash/.zsh/.py/.pl/.pm/.rb/.php/.lua/.js/.mjs/.cjs/.ts/.tsx/.jsx/.ps1/.desktop/.service/.timer` uzantılarını ve shebang içeren uzantısız betikleri kapsar (8 MiB'a kadar); ELF/AppImage analizi 64 MiB'a, akışlı SHA-256 imza denetimi 256 MiB'a kadar çalışır. `av full` artık `$HOME`, `/usr`, `/usr/local`, `/etc`, `/var`, `/opt`, `/srv` dizinlerini de tarar (50.000 dosya sınırı, sınıra ulaşılırsa raporda bildirilir).
+> - **Korumayı Duraklat (Ana ekran):** Güvenlik Özeti ekranından **15 dakika / 1 saat / 24 saat / Bilgisayar açılana kadar / Ben açana kadar** seçenekleriyle koruma duraklatılabilir; bu sürede kurulum kalkanı engelleme yapmaz, gerçek zamanlı izleme ve otomatik tarama çalışmaz. Kalan süre üst şeritte geri sayımla gösterilir ve **Korumayı Sürdür** ile anında geri açılır.
 > - **Asla otomatik silmez:** AurShield hiçbir dosyayı siz onaylamadan otomatik silmez veya karantinaya taşımaz; `/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman` gibi sistem dizinleri kilitlidir.
 > - **Atomik Otomatik Güncelleme & Yanlış-Alarm Kalkanı:** İmza veritabanı günde 1 kez bozulmaz (`.tmp` → `rename`) biçimde güncellenir; resmi imzalı Arch Linux ve dağıtım paketlerinde (Steam, Proton, derleyiciler) sezgisel yanlış alarmlar otomatik bastırılırken kesin SHA-256 virüs eşleşmeleri asla atlanmaz.
 
@@ -161,9 +162,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.3.2-x86_64.AppImage
-  ./AurShield-0.3.2-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.3.2-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.3-x86_64.AppImage
+  ./AurShield-0.3.3-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.3.3-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -171,11 +172,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.3.2-x86_64-linux.tar.gz
-  cd aurshield-0.3.2-x86_64-linux
+  tar -xzf aurshield-0.3.3-x86_64-linux.tar.gz
+  cd aurshield-0.3.3-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.3.2-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.3.3-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Kayıtları Açılınca)*
 Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) yeni hesap kayıtları Arch Linux ekibi tarafından geçici olarak durdurulduğu için AUR yayını kayıtlar açılır açılmaz yapılacaktır:
@@ -305,6 +306,13 @@ aurshield watch --enable-service           # systemd --user servisi olarak arka 
 aurshield watch --status
 aurshield watch --disable-service
 
+# Korumayı duraklat / sürdür (kurulum kalkanı, gerçek zamanlı izleme ve otomatik tarama askıya alınır)
+aurshield pause --minutes 15        # 15 dakika
+aurshield pause --until-reboot      # bilgisayar açılana kadar
+aurshield pause --until-resume      # siz sürdürene kadar
+aurshield pause --status
+aurshield pause --resume
+
 # Yeni AurShield sürümünü GitHub & AUR üzerinden kontrol et / güncelle
 aurshield self-update --check
 aurshield self-update
@@ -351,6 +359,7 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 | `~/.local/share/aurshield/history.json` | Son 50 taramanın geçmiş kayıtları |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | Otomatik arka plan taraması için `systemd` zamanlayıcısı |
 | `~/.config/systemd/user/aurshield-watch.service` | Gerçek zamanlı inotify izleme servisi (`aurshield watch --enable-service` ile kurulur) |
+| `~/.local/share/aurshield/pause.json` | Geçici koruma duraklatma durumu (`aurshield pause` / ana ekrandaki **Korumayı Duraklat**) |
 | `VIRUSTOTAL_API_KEY` *(opsiyonel)* | `aurshield hash` ve GUI dosya sorgularında VirusTotal v3 API desteğini etkinleştirir |
 | `MALWAREBAZAAR_AUTH_KEY` *(opsiyonel)* | abuse.ch MalwareBazaar API anahtarı |
 

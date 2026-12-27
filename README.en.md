@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Status (`v0.3.2`):** AurShield is currently in active **Beta**. All automated security tests (56/56) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+> **Beta Status (`v0.3.3`):** AurShield is currently in active **Beta**. All automated security tests (63/63) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
 >
 > * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
 > * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
@@ -146,6 +146,7 @@ flowchart LR
 > **100% Standalone & Zero-Drama Safety:**
 > - **Zero extra packages required:** Ships with a built-in **197,000+ IOC** signature DB updater, 14 YARA rules, a deobfuscation pre-layer, deep ELF/entropy analyzer, live `/proc` scanner, inotify real-time watcher, and native Linux namespace sandbox — no ClamAV or bubblewrap required.
 > - **Wider scan coverage:** Text scanning covers `.sh/.bash/.zsh/.py/.pl/.pm/.rb/.php/.lua/.js/.mjs/.cjs/.ts/.tsx/.jsx/.ps1/.desktop/.service/.timer` and extensionless scripts with a shebang (up to 8 MiB); ELF/AppImage analysis runs up to 64 MiB and streaming SHA-256 lookups up to 256 MiB. `av full` now also walks `$HOME`, `/usr`, `/usr/local`, `/etc`, `/var`, `/opt`, `/srv` (50,000-file cap, reported in the scan report when reached).
+> - **Pause Protection (Overview screen):** Pause protection for **15 minutes / 1 hour / 24 hours / until the computer restarts / until I resume**; during the pause the install shield does not block packages, and the realtime watcher and auto-scan stay idle. The remaining time is shown as a live countdown in the top banner and **Resume Protection** restores everything instantly.
 > - **Never auto-deletes files:** AurShield never deletes or quarantines files without explicit user approval, and critical OS directories (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked against quarantine.
 > - **Atomic Daily Updates & Official Package FP Shield:** Feeds update atomically (`.tmp` → `rename`) at most once per 24h; heuristic false alarms on official signed Arch Linux & derivative packages (Steam, Proton, compilers) are automatically suppressed while exact SHA-256 malware matches are never skipped.
 
@@ -161,9 +162,9 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.3.2-x86_64.AppImage
-  ./AurShield-0.3.2-x86_64.AppImage
-  # (Or run without fuse2: ./AurShield-0.3.2-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.3-x86_64.AppImage
+  ./AurShield-0.3.3-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.3.3-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -171,11 +172,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.3.2-x86_64-linux.tar.gz
-  cd aurshield-0.3.2-x86_64-linux
+  tar -xzf aurshield-0.3.3-x86_64-linux.tar.gz
+  cd aurshield-0.3.3-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.3.2-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.3.3-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: AUR Helpers (`paru` / `yay`) *(Pending AUR Registration Reopen)*
 New account registrations on [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) are temporarily paused by the Arch team; packages will be uploaded as soon as registration reopens:
@@ -304,6 +305,13 @@ aurshield watch --enable-service            # run as a systemd --user background
 aurshield watch --status
 aurshield watch --disable-service
 
+# Pause / resume protection (install shield, realtime watcher and auto-scan are suspended)
+aurshield pause --minutes 15        # 15 minutes
+aurshield pause --until-reboot      # until the computer restarts
+aurshield pause --until-resume      # until you resume
+aurshield pause --status
+aurshield pause --resume
+
 # Check or apply AurShield app updates from GitHub Releases & AUR
 aurshield self-update --check
 aurshield self-update
@@ -336,6 +344,7 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 | `~/.local/share/aurshield/history.json` | Last 50 scan records |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | `systemd` user timer for scheduled background scanning |
 | `~/.config/systemd/user/aurshield-watch.service` | Real-time inotify watch service (installed by `aurshield watch --enable-service`) |
+| `~/.local/share/aurshield/pause.json` | Temporary protection pause state (`aurshield pause` / **Pause Protection** on the main screen) |
 | `VIRUSTOTAL_API_KEY` *(optional)* | Enables VirusTotal v3 SHA-256 lookups in CLI and GUI |
 | `MALWAREBAZAAR_AUTH_KEY` *(optional)* | Optional abuse.ch MalwareBazaar auth key |
 

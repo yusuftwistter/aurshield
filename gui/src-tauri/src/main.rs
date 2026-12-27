@@ -280,6 +280,32 @@ fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Returns the current "pause protection" status (timed, until reboot or until resume).
+#[tauri::command]
+fn get_pause_status_cmd() -> aurshield::integration::pause::PauseStatus {
+    aurshield::integration::pause::get_pause_status()
+}
+
+#[tauri::command]
+fn pause_protection_cmd(
+    mode: String,
+    minutes: Option<u32>,
+) -> Result<aurshield::integration::pause::PauseStatus, String> {
+    use aurshield::integration::pause::PauseMode;
+    let mode = match mode.as_str() {
+        "timed" => PauseMode::Timed,
+        "until_reboot" => PauseMode::UntilReboot,
+        "until_resume" => PauseMode::UntilResume,
+        other => return Err(format!("Geçersiz duraklatma modu: {other}")),
+    };
+    aurshield::integration::pause::pause_protection(mode, minutes)
+}
+
+#[tauri::command]
+fn resume_protection_cmd() -> Result<aurshield::integration::pause::PauseStatus, String> {
+    aurshield::integration::pause::resume_protection()
+}
+
 #[tauri::command]
 fn get_system_status_cmd() -> SystemStatusDto {
     let distro = read_distro_name();
@@ -926,23 +952,18 @@ fn main() {
 
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .tooltip("AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı")
                 .on_tray_icon_event(|tray, event| {
+                    // Left click always brings the main window to the front (restores it even
+                    // when it is minimized, hidden in the tray or just behind other windows).
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let visible = win.is_visible().unwrap_or(false);
-                            if visible {
-                                let _ = win.hide();
-                            } else {
-                                show_main_window(app);
-                            }
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -1037,6 +1058,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
+            get_pause_status_cmd,
+            pause_protection_cmd,
+            resume_protection_cmd,
             scan_aur_package_cmd,
             scan_custom_text_cmd,
             scan_aur_diff_cmd,

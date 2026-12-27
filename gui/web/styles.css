@@ -276,6 +276,55 @@ html, body {
   flex-wrap: wrap;
 }
 
+.pause-banner {
+  max-width: 1160px;
+  width: 100%;
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--border));
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.home-update-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+}
+
+.home-update-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.home-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pause-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.pause-option {
+  justify-content: flex-start;
+  text-align: left;
+}
+
 .view-section {
   max-width: 1160px;
   width: 100%;
@@ -371,6 +420,17 @@ html, body {
   border-radius: var(--radius-lg);
   background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 13%, var(--surface)), var(--surface) 62%);
   border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
+}
+
+.hero-shield-banner.paused {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--warning) 14%, var(--surface)), var(--surface) 62%);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+
+.hero-shield-banner.paused .hero-orb {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  color: var(--warning);
 }
 
 .hero-shield-left {

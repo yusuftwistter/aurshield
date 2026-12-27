@@ -7,6 +7,8 @@ let lastAvReport = null;
 let lastCustomReport = null;
 let lastHookInstalled = false;
 let pendingAppUpdate = null;
+let pauseStatus = null;
+let pauseTicker = null;
 let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
@@ -41,6 +43,24 @@ const I18N = {
     navSettings: 'Koruma Ayarları',
     protectedTitle: 'Koruma Aktif',
     unprotectedTitle: 'Kısmi Koruma',
+    pausedTitle: 'Koruma Duraklatıldı',
+    pausedBadge: 'DURAKLATILDI',
+    pauseProtectionBtn: 'Korumayı Duraklat',
+    resumeProtectionBtn: 'Korumayı Sürdür',
+    pausedHeroTitle: 'Koruma geçici olarak duraklatıldı',
+    pausedHeroDesc: 'Kurulum kalkanı, gerçek zamanlı izleme ve otomatik tarama askıya alındı. Korumayı yeniden başlatmak için “Korumayı Sürdür” düğmesine basın.',
+    pauseDialogTitle: 'Korumayı Duraklat',
+    pauseDialogDesc: 'Koruma seçtiğiniz süre boyunca duraklatılır; kurulum kalkanı engelleme yapmaz, gerçek zamanlı izleme ve otomatik tarama çalışmaz. Dilediğiniz an “Korumayı Sürdür” ile geri açabilirsiniz.',
+    pause15: '15 dakika',
+    pause60: '1 saat',
+    pause1440: '24 saat',
+    pauseUntilReboot: 'Bilgisayar açılana kadar',
+    pauseUntilResume: 'Ben açana kadar',
+    pauseCancelBtn: 'Vazgeç',
+    pauseResumedMsg: 'Koruma yeniden aktif.',
+    updateBadge: 'GÜNCELLEME',
+    checkUpdateBtn: 'Denetle',
+    homeUpdateDesc: 'AurShield sürümünü GitHub ve AUR üzerinden denetleyin.',
     homeTitle: 'Güvenlik Özeti',
     homeSubtitle: 'Arch Linux ve tüm Arch tabanlı dağıtımlar için tam kapsamlı antivirüs ve AUR güvenlik kalkanı.',
     heroProtected: 'Bilgisayarınız AurShield ile Korunuyor',
@@ -220,6 +240,24 @@ const I18N = {
     navSettings: 'Protection',
     protectedTitle: 'Protection Active',
     unprotectedTitle: 'Partial Protection',
+    pausedTitle: 'Protection Paused',
+    pausedBadge: 'PAUSED',
+    pauseProtectionBtn: 'Pause Protection',
+    resumeProtectionBtn: 'Resume Protection',
+    pausedHeroTitle: 'Protection is temporarily paused',
+    pausedHeroDesc: 'The install shield, real-time watcher and auto-scan are suspended. Press “Resume Protection” to turn protection back on.',
+    pauseDialogTitle: 'Pause Protection',
+    pauseDialogDesc: 'Protection will be paused for the duration you choose; the install shield will not block packages, real-time watching and auto-scan will not run. You can resume at any time with “Resume Protection”.',
+    pause15: '15 minutes',
+    pause60: '1 hour',
+    pause1440: '24 hours',
+    pauseUntilReboot: 'Until the computer restarts',
+    pauseUntilResume: 'Until I resume',
+    pauseCancelBtn: 'Cancel',
+    pauseResumedMsg: 'Protection is active again.',
+    updateBadge: 'UPDATE',
+    checkUpdateBtn: 'Check',
+    homeUpdateDesc: 'Check the AurShield release via GitHub and AUR.',
     homeTitle: 'Security Overview',
     homeSubtitle: 'Complete antivirus and AUR supply-chain protection for Arch Linux & all Arch-based distros.',
     heroProtected: 'Your PC is Protected by AurShield',
@@ -1735,13 +1773,135 @@ async function persistCurrentSettings(showMessage = true) {
 
 document.getElementById('save-settings-btn').addEventListener('click', () => persistCurrentSettings(true));
 
+function formatRemaining(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return lang === 'tr'
+      ? `${h} sa ${String(m).padStart(2, '0')} dk`
+      : `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function pauseMessage(st) {
+  if (!st || !st.active) return '';
+  if (st.mode === 'timed' && typeof st.remaining_seconds === 'number') {
+    return lang === 'tr'
+      ? `Koruma duraklatıldı — kalan süre: ${formatRemaining(st.remaining_seconds)}`
+      : `Protection paused — ${formatRemaining(st.remaining_seconds)} remaining`;
+  }
+  return lang === 'tr' ? (st.message_tr || '') : (st.message_en || '');
+}
+
+function renderPauseStatus() {
+  const active = Boolean(pauseStatus?.active);
+  const banner = document.getElementById('pause-banner');
+  const bannerText = document.getElementById('pause-banner-text');
+  const heroBanner = document.querySelector('.hero-shield-banner');
+  const heroTitle = document.getElementById('hero-status-heading');
+  const heroDesc = document.getElementById('hero-status-desc');
+  const pauseBtn = document.getElementById('pause-protection-btn');
+  const resumeBtn = document.getElementById('resume-protection-btn');
+  if (active) {
+    banner?.classList.remove('hidden');
+    if (bannerText) bannerText.textContent = pauseMessage(pauseStatus);
+    heroBanner?.classList.add('paused');
+    if (heroTitle) heroTitle.textContent = t('pausedHeroTitle');
+    if (heroDesc) heroDesc.textContent = `${pauseMessage(pauseStatus)} ${t('pausedHeroDesc')}`;
+    pauseBtn?.classList.add('hidden');
+    resumeBtn?.classList.remove('hidden');
+  } else {
+    banner?.classList.add('hidden');
+    heroBanner?.classList.remove('paused');
+    if (heroTitle) heroTitle.textContent = t('heroProtected');
+    if (heroDesc) heroDesc.textContent = t('heroProtectedDesc');
+    pauseBtn?.classList.remove('hidden');
+    resumeBtn?.classList.add('hidden');
+  }
+  renderSidebarHookStatus();
+}
+
+async function refreshPauseStatus() {
+  if (!invoke) return;
+  try {
+    pauseStatus = await invoke('get_pause_status_cmd');
+    renderPauseStatus();
+  } catch (_) {
+    // Keep the current label when the backend command is unavailable
+  }
+}
+
+function startPauseTicker() {
+  if (pauseTicker) clearInterval(pauseTicker);
+  pauseTicker = setInterval(() => {
+    if (!pauseStatus?.active) return;
+    if (pauseStatus.mode === 'timed' && typeof pauseStatus.until_epoch === 'number') {
+      const remaining = pauseStatus.until_epoch - Math.floor(Date.now() / 1000);
+      if (remaining <= 0) {
+        refreshPauseStatus();
+        return;
+      }
+      pauseStatus.remaining_seconds = remaining;
+      renderPauseStatus();
+    }
+  }, 1000);
+}
+
+async function applyPauseChoice(mode, minutes) {
+  if (!invoke) return;
+  try {
+    const payload = { mode };
+    if (typeof minutes === 'number' && minutes > 0) payload.minutes = minutes;
+    pauseStatus = await invoke('pause_protection_cmd', payload);
+    renderPauseStatus();
+    showToast(lang === 'tr' ? '⏸ Korumayı duraklattınız.' : '⏸ Protection paused.');
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
+async function resumeProtection() {
+  if (!invoke) return;
+  try {
+    pauseStatus = await invoke('resume_protection_cmd');
+    renderPauseStatus();
+    showToast(`✓ ${t('pauseResumedMsg')}`);
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
+document.getElementById('pause-protection-btn')?.addEventListener('click', () => {
+  document.getElementById('pause-dialog')?.showModal();
+});
+document.querySelectorAll('.pause-option').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const mode = btn.dataset.pauseMode;
+    const minutes = btn.dataset.pauseMinutes ? Number(btn.dataset.pauseMinutes) : undefined;
+    document.getElementById('pause-dialog')?.close();
+    await applyPauseChoice(mode, minutes);
+  });
+});
+document.getElementById('resume-protection-btn')?.addEventListener('click', resumeProtection);
+document.getElementById('pause-banner-resume-btn')?.addEventListener('click', resumeProtection);
+
 function renderAppUpdateInfo(info, notifyIfUpToDate = false) {
   if (!info) return;
   const banner = document.getElementById('app-update-banner');
   const bannerText = document.getElementById('app-update-banner-text');
   const statusDesc = document.getElementById('app-update-status-desc');
   const settingsApplyBtn = document.getElementById('apply-app-update-settings-btn');
+  const homeStatusDesc = document.getElementById('home-update-status-desc');
+  const homeApplyBtn = document.getElementById('home-apply-update-btn');
+  const homeRestartBtn = document.getElementById('home-restart-btn');
+  const homeVersionLabel = document.getElementById('home-version-label');
   const sourceLabel = info.aur_published ? 'AUR / GitHub' : 'GitHub Releases';
+  if (homeVersionLabel && info.current_version) {
+    homeVersionLabel.textContent = `AurShield v${info.current_version}`;
+  }
 
   if (info.update_available) {
     pendingAppUpdate = info;
@@ -1750,17 +1910,22 @@ function renderAppUpdateInfo(info, notifyIfUpToDate = false) {
       : `New AurShield release available: v${info.current_version} → v${info.latest_version} (${sourceLabel})`;
     if (bannerText) bannerText.textContent = msg;
     if (statusDesc) statusDesc.textContent = msg;
+    if (homeStatusDesc) homeStatusDesc.textContent = msg;
     banner?.classList.remove('hidden');
     settingsApplyBtn?.classList.remove('hidden');
+    homeApplyBtn?.classList.remove('hidden');
+    homeRestartBtn?.classList.add('hidden');
     showToast(`⬆ ${msg}`);
   } else {
     pendingAppUpdate = null;
     banner?.classList.add('hidden');
     settingsApplyBtn?.classList.add('hidden');
+    homeApplyBtn?.classList.add('hidden');
     const okMsg = lang === 'tr'
       ? `✓ AurShield güncel (v${info.current_version} · ${sourceLabel}).`
       : `✓ AurShield is up to date (v${info.current_version} · ${sourceLabel}).`;
     if (statusDesc) statusDesc.textContent = okMsg;
+    if (homeStatusDesc) homeStatusDesc.textContent = okMsg;
     if (notifyIfUpToDate) showToast(okMsg);
   }
 }
@@ -1768,7 +1933,9 @@ function renderAppUpdateInfo(info, notifyIfUpToDate = false) {
 async function runManualAppUpdateCheck() {
   if (!invoke) return;
   const btn = document.getElementById('check-app-update-btn');
+  const homeBtn = document.getElementById('home-check-update-btn');
   if (btn) btn.disabled = true;
+  if (homeBtn) homeBtn.disabled = true;
   showToast(lang === 'tr' ? 'GitHub & AUR güncellemeleri kontrol ediliyor...' : 'Checking GitHub & AUR for updates...');
   try {
     const info = await invoke('check_app_update_cmd', { force: true });
@@ -1777,6 +1944,7 @@ async function runManualAppUpdateCheck() {
     showToast(`${err}`);
   } finally {
     if (btn) btn.disabled = false;
+    if (homeBtn) homeBtn.disabled = false;
   }
 }
 
@@ -1784,28 +1952,36 @@ async function triggerApplyAppUpdate() {
   if (!invoke || !pendingAppUpdate) return;
   const b1 = document.getElementById('app-update-apply-btn');
   const b2 = document.getElementById('apply-app-update-settings-btn');
+  const b3 = document.getElementById('home-apply-update-btn');
   const r1 = document.getElementById('app-update-restart-btn');
   const r2 = document.getElementById('restart-app-settings-btn');
+  const r3 = document.getElementById('home-restart-btn');
   const bannerText = document.getElementById('app-update-banner-text');
   const statusDesc = document.getElementById('app-update-status-desc');
+  const homeStatusDesc = document.getElementById('home-update-status-desc');
   if (b1) b1.disabled = true;
   if (b2) b2.disabled = true;
+  if (b3) b3.disabled = true;
   const startMsg = lang === 'tr'
     ? `AurShield v${pendingAppUpdate.latest_version} indiriliyor ve SHA-256 doğrulanıyor...`
     : `Downloading and verifying AurShield v${pendingAppUpdate.latest_version}...`;
   if (bannerText) bannerText.textContent = startMsg;
   if (statusDesc) statusDesc.textContent = startMsg;
+  if (homeStatusDesc) homeStatusDesc.textContent = startMsg;
   showToast(startMsg);
   try {
     const msg = await invoke('apply_app_update_cmd', { info: pendingAppUpdate });
     if (bannerText) bannerText.textContent = `✓ ${msg}`;
     if (statusDesc) statusDesc.textContent = `✓ ${msg}`;
+    if (homeStatusDesc) homeStatusDesc.textContent = `✓ ${msg}`;
     showToast(`✓ ${msg}`);
     if (msg.includes('yeniden başlat') || msg.includes('SHA-256')) {
       b1?.classList.add('hidden');
       b2?.classList.add('hidden');
+      b3?.classList.add('hidden');
       r1?.classList.remove('hidden');
       r2?.classList.remove('hidden');
+      r3?.classList.remove('hidden');
       const badge = document.getElementById('app-update-badge');
       if (badge) badge.textContent = lang === 'tr' ? 'KURULDU' : 'INSTALLED';
     }
@@ -1813,10 +1989,12 @@ async function triggerApplyAppUpdate() {
     const errText = `${err}`;
     if (bannerText) bannerText.textContent = `✕ ${errText}`;
     if (statusDesc) statusDesc.textContent = `✕ ${errText}`;
+    if (homeStatusDesc) homeStatusDesc.textContent = `✕ ${errText}`;
     showToast(errText);
   } finally {
     if (b1) b1.disabled = false;
     if (b2) b2.disabled = false;
+    if (b3) b3.disabled = false;
   }
 }
 
@@ -1830,10 +2008,13 @@ async function triggerRestartApp() {
 }
 
 document.getElementById('check-app-update-btn')?.addEventListener('click', runManualAppUpdateCheck);
+document.getElementById('home-check-update-btn')?.addEventListener('click', runManualAppUpdateCheck);
 document.getElementById('app-update-apply-btn')?.addEventListener('click', triggerApplyAppUpdate);
 document.getElementById('apply-app-update-settings-btn')?.addEventListener('click', triggerApplyAppUpdate);
+document.getElementById('home-apply-update-btn')?.addEventListener('click', triggerApplyAppUpdate);
 document.getElementById('app-update-restart-btn')?.addEventListener('click', triggerRestartApp);
 document.getElementById('restart-app-settings-btn')?.addEventListener('click', triggerRestartApp);
+document.getElementById('home-restart-btn')?.addEventListener('click', triggerRestartApp);
 document.getElementById('app-update-dismiss-btn')?.addEventListener('click', () => {
   document.getElementById('app-update-banner')?.classList.add('hidden');
 });
@@ -1929,6 +2110,17 @@ function renderSidebarHookStatus() {
   const kpiHook = document.getElementById('kpi-hook-val');
   const kpiNote = document.getElementById('kpi-hook-note');
   if (!dot || !titleEl || !kpiHook) return;
+  if (pauseStatus?.active) {
+    dot.classList.add('warn');
+    titleEl.textContent = t('pausedTitle');
+    kpiHook.textContent = lang === 'tr' ? 'Duraklatıldı' : 'Paused';
+    kpiHook.style.color = 'var(--warning)';
+    if (kpiNote) {
+      kpiNote.textContent = lang === 'tr' ? 'Koruma duraklatıldı' : 'Protection paused';
+      kpiNote.style.color = 'var(--warning)';
+    }
+    return;
+  }
   if (lastHookInstalled) {
     dot.classList.remove('warn');
     titleEl.textContent = t('protectedTitle');
@@ -1962,6 +2154,7 @@ function applyTranslations() {
   if (lastScan) renderScanResult(lastScan);
   if (lastAvReport) renderAvReport(lastAvReport);
   if (lastCustomReport) renderPlainReasons(document.getElementById('custom-findings'), lastCustomReport.findings, false);
+  renderPauseStatus();
 }
 
 document.getElementById('lang-btn').addEventListener('click', () => {
@@ -2117,10 +2310,11 @@ async function init() {
   applyTranslations();
   if (!invoke) return;
   try {
-    const [status, savedSettings, autoStatus] = await Promise.all([
+    const [status, savedSettings, autoStatus, initialPause] = await Promise.all([
       invoke('get_system_status_cmd'),
       invoke('get_settings_cmd'),
-      invoke('get_autoscan_status_cmd')
+      invoke('get_autoscan_status_cmd'),
+      invoke('get_pause_status_cmd').catch(() => null)
     ]);
     if (savedSettings.language === 'en' || savedSettings.language === 'tr') {
       lang = savedSettings.language;
@@ -2128,6 +2322,11 @@ async function init() {
     }
     syncSettingsForm(savedSettings);
     document.getElementById('autoscan-status-banner').textContent = autoStatus.message;
+    if (initialPause) {
+      pauseStatus = initialPause;
+    }
+    renderPauseStatus();
+    startPauseTicker();
 
     const helper = status.detected_helper || 'paru';
     document.getElementById('kpi-distro-val').textContent = status.distro;
@@ -2246,6 +2445,10 @@ async function loadAppVersion() {
     const el = document.getElementById('app-version');
     if (el && version) {
       el.textContent = `AurShield v${version} (Beta)`;
+    }
+    const homeVersion = document.getElementById('home-version-label');
+    if (homeVersion && version) {
+      homeVersion.textContent = `AurShield v${version}`;
     }
   } catch (_) {
     // Keep the neutral fallback label when running outside the Tauri shell

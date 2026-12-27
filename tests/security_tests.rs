@@ -1956,3 +1956,70 @@ fn gui_footer_version_is_dynamic_and_not_hardcoded() {
         "get_app_version command must be registered in the invoke handler"
     );
 }
+
+#[test]
+fn gui_pause_controls_tray_click_and_visible_update_button_are_wired() {
+    let html = include_str!("../gui/web/index.html");
+    for needle in [
+        "id=\"pause-dialog\"",
+        "id=\"pause-banner\"",
+        "id=\"pause-protection-btn\"",
+        "id=\"resume-protection-btn\"",
+        "id=\"pause-banner-resume-btn\"",
+        "data-pause-mode=\"timed\"",
+        "data-pause-minutes=\"15\"",
+        "data-pause-minutes=\"60\"",
+        "data-pause-minutes=\"1440\"",
+        "data-pause-mode=\"until_reboot\"",
+        "data-pause-mode=\"until_resume\"",
+        "id=\"home-update-card\"",
+        "id=\"home-check-update-btn\"",
+        "id=\"home-apply-update-btn\"",
+    ] {
+        assert!(html.contains(needle), "index.html missing {needle}");
+    }
+
+    let app_js = include_str!("../gui/web/app.js");
+    for needle in [
+        "invoke('get_pause_status_cmd')",
+        "invoke('pause_protection_cmd'",
+        "invoke('resume_protection_cmd')",
+        "getElementById('pause-dialog')",
+        "pause-option",
+        "home-check-update-btn",
+        "home-apply-update-btn",
+    ] {
+        assert!(app_js.contains(needle), "app.js missing {needle}");
+    }
+
+    let main_rs = include_str!("../gui/src-tauri/src/main.rs");
+    for needle in [
+        "fn get_pause_status_cmd",
+        "fn pause_protection_cmd",
+        "fn resume_protection_cmd",
+        "get_pause_status_cmd,",
+        "pause_protection_cmd,",
+        "resume_protection_cmd,",
+        ".show_menu_on_left_click(false)",
+        "show_main_window(tray.app_handle());",
+    ] {
+        assert!(main_rs.contains(needle), "gui main.rs missing {needle}");
+    }
+    assert!(
+        !main_rs.contains("win.hide()"),
+        "left tray click must always show the window, never hide it"
+    );
+
+    // Timed auto-scan service must skip while protection is paused
+    let svc = aurshield::integration::autostart::build_service_unit("/usr/bin/aurshield");
+    assert!(
+        svc.contains("ExecStart=/usr/bin/aurshield av quick --if-not-paused"),
+        "{svc}"
+    );
+
+    // Hook + watch enforcement points must consult the pause state
+    let hook_rs = include_str!("../src/integration/hook.rs");
+    assert!(hook_rs.contains("crate::integration::pause::is_pause_active()"));
+    let cli_main = include_str!("../src/main.rs");
+    assert!(cli_main.contains("aurshield::integration::pause::is_pause_active()"));
+}

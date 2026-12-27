@@ -184,12 +184,39 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
+
+    /// Korumayı geçici olarak duraklatır (süreli, bilgisayar açılana kadar veya siz sürdürene kadar) ya da sürdürür
+    Pause {
+        /// Duraklatma süresi (dakika)
+        #[arg(long)]
+        minutes: Option<u32>,
+
+        /// Bilgisayar yeniden başlatılana kadar duraklat
+        #[arg(long)]
+        until_reboot: bool,
+
+        /// Siz tekrar açana kadar süresiz duraklat
+        #[arg(long)]
+        until_resume: bool,
+
+        /// Duraklatmayı kaldır ve korumayı hemen sürdür
+        #[arg(long)]
+        resume: bool,
+
+        /// Yalnızca duraklatma durumunu göster
+        #[arg(long)]
+        status: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum AvAction {
     /// Hızlı sistem & bellek taraması (/etc/ld.so.preload, cron, başlangıç betikleri, /tmp, İndirilenler, /proc)
-    Quick,
+    Quick {
+        /// Koruma duraklatıldıysa bu taramayı sessizce atla (systemd arka plan zamanlayıcısı için)
+        #[arg(long)]
+        if_not_paused: bool,
+    },
     /// Kurulu AUR uygulamaları, 3. parti depolar, mağaza önbellekleri ve AppImage'ları tara
     Apps,
     /// Canlı bellek ve çalışan süreç taraması (/proc: fileless memfd, gizli madenci, LD_PRELOAD)
@@ -429,13 +456,28 @@ fn main() {
 
             let mut settings = AppSettings::load();
             match action {
-                AvAction::Quick
+                AvAction::Quick {
+                    if_not_paused: true,
+                } if aurshield::integration::pause::is_pause_active() => {
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"skipped": true, "reason": "protection_paused"})
+                        );
+                    } else {
+                        println!(
+                            "{} Koruma duraklatıldı; otomatik arka plan taraması atlandı. Sürdürmek için: aurshield pause --resume",
+                            "[OTOMATİK TARAMA]".yellow().bold()
+                        );
+                    }
+                }
+                AvAction::Quick { .. }
                 | AvAction::Apps
                 | AvAction::Processes
                 | AvAction::Path { .. }
                 | AvAction::Full => {
                     let mode = match action {
-                        AvAction::Quick => AvScanMode::Quick,
+                        AvAction::Quick { .. } => AvScanMode::Quick,
                         AvAction::Apps => AvScanMode::InstalledApps,
                         AvAction::Processes => AvScanMode::Processes,
                         AvAction::Path { target } => AvScanMode::ManualPath(target),
@@ -778,6 +820,9 @@ fn main() {
             }
             let mut recent: HashMap<std::path::PathBuf, Instant> = HashMap::new();
             let result = run_watch_loop(&watch_paths, Arc::new(AtomicBool::new(false)), |file| {
+                if aurshield::integration::pause::is_pause_active() {
+                    return;
+                }
                 let now = Instant::now();
                 if let Some(prev) = recent.get(file) {
                     if now.duration_since(*prev) < Duration::from_secs(3) {
@@ -824,6 +869,66 @@ fn main() {
             if let Err(e) = result {
                 eprintln!("{} {e}", "[HATA]".red().bold());
                 process::exit(1);
+            }
+        }
+
+        Commands::Pause {
+            minutes,
+            until_reboot,
+            until_resume,
+            resume,
+            status,
+        } => {
+            use aurshield::integration::pause::{
+                get_pause_status, pause_protection, resume_protection, PauseMode, PauseStatus,
+            };
+
+            let render = |st: &PauseStatus| {
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(st).unwrap_or_default());
+                    return;
+                }
+                let msg = match lang {
+                    Language::Tr => &st.message_tr,
+                    Language::En => &st.message_en,
+                };
+                if st.active {
+                    if let Some(secs) = st.remaining_seconds {
+                        let mins = (secs + 59) / 60;
+                        println!(
+                            "{} {} (kalan: ~{} dk)",
+                            "[KORUMA DURAKLATILDI]".yellow().bold(),
+                            msg,
+                            mins
+                        );
+                    } else {
+                        println!("{} {}", "[KORUMA DURAKLATILDI]".yellow().bold(), msg);
+                    }
+                    println!("  Sürdürmek için: aurshield pause --resume");
+                } else {
+                    println!("{} {}", "[KORUMA]".green().bold(), msg);
+                }
+            };
+
+            let outcome: Result<PauseStatus, String> = if resume {
+                resume_protection()
+            } else if let Some(mins) = minutes {
+                pause_protection(PauseMode::Timed, Some(mins))
+            } else if until_reboot {
+                pause_protection(PauseMode::UntilReboot, None)
+            } else if until_resume {
+                pause_protection(PauseMode::UntilResume, None)
+            } else {
+                let _ = status;
+                Ok(get_pause_status())
+            };
+
+            match outcome {
+                Ok(st) => render(&st),
+                Err(e) => {
+                    eprintln!("{} {e}", "[HATA]".red().bold());
+                    process::exit(2);
+                }
             }
         }
     }
