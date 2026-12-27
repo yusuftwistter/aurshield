@@ -274,6 +274,12 @@ fn resolve_apps_dir(home_dir: &str) -> Option<String> {
     None
 }
 
+/// Returns the compiled application version so the GUI footer never shows a stale hardcoded release.
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 #[tauri::command]
 fn get_system_status_cmd() -> SystemStatusDto {
     let distro = read_distro_name();
@@ -1030,6 +1036,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
             scan_aur_package_cmd,
             scan_custom_text_cmd,
             scan_aur_diff_cmd,

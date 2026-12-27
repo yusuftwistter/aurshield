@@ -1921,3 +1921,38 @@ fn v031_obfuscation_probes_are_resolved_and_flagged() {
         "benign script must not trigger findings: {clean_findings:?}"
     );
 }
+
+#[test]
+fn gui_footer_version_is_dynamic_and_not_hardcoded() {
+    let html = include_str!("../gui/web/index.html");
+    assert!(
+        html.contains("id=\"app-version\""),
+        "footer version label must have a stable id for runtime injection"
+    );
+    assert!(
+        !html.contains("AurShield v0.2.5 (Beta)"),
+        "footer must not hardcode an old release string"
+    );
+    assert!(
+        !html.contains("AurShield v0.3.1 (Beta)"),
+        "footer must not hardcode any release string"
+    );
+
+    let app_js = include_str!("../gui/web/app.js");
+    assert!(
+        app_js.contains("invoke('get_app_version')"),
+        "frontend must fetch the compiled version from the backend"
+    );
+    assert!(
+        app_js.contains("AurShield v${version} (Beta)"),
+        "frontend must format the dynamic version label"
+    );
+
+    let main_rs = include_str!("../gui/src-tauri/src/main.rs");
+    assert!(main_rs.contains("fn get_app_version()"));
+    assert!(main_rs.contains("env!(\"CARGO_PKG_VERSION\")"));
+    assert!(
+        main_rs.contains("get_app_version,"),
+        "get_app_version command must be registered in the invoke handler"
+    );
+}

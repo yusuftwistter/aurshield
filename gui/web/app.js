@@ -2240,4 +2240,17 @@ window.__TAURI__?.event?.listen?.('app-update-progress', (ev) => {
   if (statusDesc) statusDesc.textContent = label;
 });
 
+async function loadAppVersion() {
+  try {
+    const version = await invoke('get_app_version');
+    const el = document.getElementById('app-version');
+    if (el && version) {
+      el.textContent = `AurShield v${version} (Beta)`;
+    }
+  } catch (_) {
+    // Keep the neutral fallback label when running outside the Tauri shell
+  }
+}
+
+loadAppVersion();
 init();
