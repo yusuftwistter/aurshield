@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod clamav;
+pub mod deobfuscate;
 pub mod diff;
 pub mod elf_deep;
 pub mod pkgbuild;

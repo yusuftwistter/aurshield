@@ -163,12 +163,26 @@ pub fn analyze_package_files(files: &BTreeMap<String, String>) -> (Option<Parsed
 
         // Run script/code rules + YARA rulepack + local threat-intel IOC blocklist
         findings.extend(scan_script_content(filename, content, is_install));
-        findings.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
+        let yara_findings = crate::analyzer::yara_rules::scan_bytes_with_yara(
             filename,
             content.as_bytes(),
-        ));
+        );
+        findings.extend(yara_findings);
+        // Also run YARA on the deobfuscated shadow copy (resolved string/variable/base64 tricks)
+        let shadow = crate::analyzer::deobfuscate::deobfuscate_script(content);
+        if shadow != *content {
+            for f in crate::analyzer::yara_rules::scan_bytes_with_yara(filename, shadow.as_bytes()) {
+                let already_seen = findings
+                    .iter()
+                    .any(|existing| existing.rule_id == f.rule_id && existing.file == f.file);
+                if !already_seen {
+                    findings.push(f);
+                }
+            }
+        }
         findings.extend(crate::analyzer::sig_db::check_text_iocs_local(
-            filename, content,
+            filename,
+            &shadow,
         ));
 
         // Structural PKGBUILD checks

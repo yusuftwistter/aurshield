@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Status (`v0.2.5`):** AurShield is currently in active **Beta**. All automated security tests (39/39) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+> **Beta Status (`v0.3.0`):** AurShield is currently in active **Beta**. All automated security tests (49/49) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
 >
 > * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
 > * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
@@ -101,21 +101,23 @@ flowchart LR
     CLI["aurshield CLI\n(paru/yay Wrapper)"]
     Hook["Pacman ALPM Hook\n(PreTransaction)"]
     Timer["systemd --user Timer\n(Background Auto-Scan)"]
+    Watch["aurshield watch\n(inotify Real-Time Watch)"]
 
     User --> GUI
     User --> CLI
     Hook --> Engine
     Timer --> Engine
+    Watch --> Engine
     GUI --> Engine
     CLI --> Engine
 
     subgraph Engine["Shared Rust Security Core"]
-      S1["Static PKGBUILD & .install\n(AS001–AS206)"]
+      S1["Static PKGBUILD & .install\n(AS001–AS016 + deobfuscation)"]
       S2["AUR Reputation & Typosquatting\n(AS301–AS306)"]
       S3["Git Update Diff Analyzer\n(AS401–AS402)"]
       S4[".pkg.tar.zst & ELF Archive\n(AS501–AS507, ELF001–007)"]
       S5["Antivirus & Live /proc\n(AV001–006, PROC001–006)"]
-      S6["Built-in Sig DB + YARA\n(154K+ IOCs, YARA001–014)"]
+      S6["Built-in Sig DB + YARA\n(197K+ IOCs, YARA001–014)"]
     end
 
     Engine --> Vault["Quarantine Vault & History\n(~/.local/share/aurshield)"]
@@ -126,13 +128,14 @@ flowchart LR
 
 | Rule Family | What It Catches |
 | :--- | :--- |
-| **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), SSH/browser/crypto-wallet theft, `/etc/ld.so.preload` & `/etc/sudoers` tampering, raw IP URLs, network fetches inside `.install`/`package()`, `.bashrc`/`cron` persistence, SUID escalation (`chmod +s`), Trojan Source invisible/bidirectional Unicode |
+| **`AS001` – `AS016`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), SSH/browser/crypto-wallet theft, `/etc/ld.so.preload` & `/etc/sudoers` tampering, raw IP URLs, network fetches inside `.install`/`package()`, `.bashrc`/`cron` persistence, SUID escalation (`chmod +s`), Trojan Source invisible/bidirectional Unicode, Discord/Telegram token-store access (`AS015`) and data exfiltration endpoints (`AS016`) |
+| **Deobfuscation Pre-Layer** | `"ht""tp://"` string splitting, `a=cu; b=rl; ${a}${b}` variable joining, `bas""h` empty-quote tricks, `${SHELL:-bash}` default expansion and embedded Base64/hex payloads are resolved and the rules run a second time on the shadow copy |
 | **`AS201` – `AS206`** | Unencrypted `http://` sources, unfamiliar `-bin` hosts, missing/weak (`MD5`/`SHA1`) checksums, `SKIP` checksums on non-VCS remote downloads |
 | **`AS301` – `AS306`** | Orphaned packages, brand-new low-vote `-bin` packages, typosquatting names within 1–2 edits of popular Arch Linux/AUR packages |
 | **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
 | **`AS501` – `AS507`** | Built `.pkg.tar.zst` files targeting `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bits, ELF cryptominers (`xmrig`/`stratum+tcp://`), and browser infostealers |
 | **`AV001` – `AV006`** | Active `/etc/ld.so.preload` rootkit entries, malicious `.desktop` `Exec=` launchers, standalone ELF/AppImage miners & stealers, 3rd-party repos with `SigLevel = Never` in `/etc/pacman.conf` |
-| **`SIG001` – `SIG003` (Built-in Sig DB)** | **Zero external packages required** — pure-Rust local offline signature DB (`~/.local/share/aurshield/db/`): 131K+ SHA-256 hashes, 20K+ C2 IPs, 2.9K+ URLhaus malicious domains, and built-in EICAR test signature (updates without sudo via `aurshield update-db`) |
+| **`SIG001` – `SIG003` (Built-in Sig DB)** | **Zero external packages required** — pure-Rust local offline signature DB (`~/.local/share/aurshield/db/`): 197K+ SHA-256 hashes merged from 3 independent feeds, 21K+ C2 IPs, 3K+ URLhaus malicious domains, and built-in EICAR test signature (updates without sudo via `aurshield update-db`) |
 | **`YARA001` – `YARA014` + Custom** | History wipers, user `systemd` backdoors, `insmod` rootkits, crypto-clippers, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` backdoors, Discord/Telegram token stealers, ransomware, script reverse shells, fake `sudo` harvesters, C2 beacons + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Deep ELF binary inspection: UPX + high Shannon entropy (packed/encrypted zero-days), `memfd_create`/`fexecve` fileless execution, hardcoded public IPv4 C2 URLs |
 | **`PROC001` – `PROC006`** | Live `/proc` memory & running process auditor: RAM-only `memfd:` processes, self-deleted `/tmp` binaries, active cryptominers/reverse shells, injected `LD_PRELOAD` |
@@ -141,7 +144,8 @@ flowchart LR
 | **`AS601` – `AS603`** | SHA-256 reputation lookups against **abuse.ch MalwareBazaar** and optional **VirusTotal v3** |
 
 > **100% Standalone & Zero-Drama Safety:**
-> - **Zero extra packages required:** Ships with a built-in **154,000+ IOC** signature DB updater, 14 YARA rules, deep ELF/entropy analyzer, live `/proc` scanner, and native Linux namespace sandbox — no ClamAV or bubblewrap required.
+> - **Zero extra packages required:** Ships with a built-in **197,000+ IOC** signature DB updater, 14 YARA rules, a deobfuscation pre-layer, deep ELF/entropy analyzer, live `/proc` scanner, inotify real-time watcher, and native Linux namespace sandbox — no ClamAV or bubblewrap required.
+> - **Wider scan coverage:** Text scanning covers `.sh/.bash/.zsh/.py/.pl/.pm/.rb/.php/.lua/.js/.mjs/.cjs/.ts/.tsx/.jsx/.ps1/.desktop/.service/.timer` and extensionless scripts with a shebang (up to 8 MiB); ELF/AppImage analysis runs up to 64 MiB and streaming SHA-256 lookups up to 256 MiB. `av full` now also walks `$HOME`, `/usr`, `/usr/local`, `/etc`, `/var`, `/opt`, `/srv` (50,000-file cap, reported in the scan report when reached).
 > - **Never auto-deletes files:** AurShield never deletes or quarantines files without explicit user approval, and critical OS directories (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked against quarantine.
 > - **Atomic Daily Updates & Official Package FP Shield:** Feeds update atomically (`.tmp` → `rename`) at most once per 24h; heuristic false alarms on official signed Arch Linux & derivative packages (Steam, Proton, compilers) are automatically suppressed while exact SHA-256 malware matches are never skipped.
 
@@ -157,9 +161,9 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.2.5-x86_64.AppImage
-  ./AurShield-0.2.5-x86_64.AppImage
-  # (Or run without fuse2: ./AurShield-0.2.5-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.0-x86_64.AppImage
+  ./AurShield-0.3.0-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.3.0-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -167,11 +171,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.2.5-x86_64-linux.tar.gz
-  cd aurshield-0.2.5-x86_64-linux
+  tar -xzf aurshield-0.3.0-x86_64-linux.tar.gz
+  cd aurshield-0.3.0-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.2.5-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.3.0-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: AUR Helpers (`paru` / `yay`) *(Pending AUR Registration Reopen)*
 New account registrations on [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) are temporarily paused by the Arch team; packages will be uploaded as soon as registration reopens:
@@ -287,11 +291,18 @@ aurshield av proc
 # Manual file or folder scan
 aurshield av path ~/Downloads
 
-# Full system scan
+# Full system scan ($HOME, /usr, /usr/local, /etc, /var, /opt, /srv, /proc)
 aurshield av full
 
-# Update built-in 154K+ offline signature DB (no sudo required)
+# Update built-in 197K+ offline signature DB (no sudo required)
 aurshield update-db
+
+# Real-time file watching (inotify): Downloads, Desktop, /tmp, /var/tmp, /dev/shm
+aurshield watch
+aurshield watch --path ~/Documents          # watch an extra folder
+aurshield watch --enable-service            # run as a systemd --user background service
+aurshield watch --status
+aurshield watch --disable-service
 
 # Check or apply AurShield app updates from GitHub Releases & AUR
 aurshield self-update --check
@@ -320,10 +331,11 @@ aurshield hash ~/Downloads/package.pkg.tar.zst
 | :--- | :--- |
 | `~/.config/aurshield/config.json` | Persistent settings (auto-scan, threshold, trusted packages, excluded folders, language) |
 | `~/.config/aurshield/rules/*.yar` | Custom user/community YARA signature files loaded automatically |
-| `~/.local/share/aurshield/db/` | Built-in offline signature DB (~131K SHA-256 hashes, ~20K C2 IPs, ~2.9K malicious domains) |
+| `~/.local/share/aurshield/db/` | Built-in offline signature DB (~197K SHA-256 hashes, ~21K C2 IPs, ~3K malicious domains) |
 | `~/.local/share/aurshield/quarantine/` | Isolated quarantine vault (execute bits stripped to `0600`) |
 | `~/.local/share/aurshield/history.json` | Last 50 scan records |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | `systemd` user timer for scheduled background scanning |
+| `~/.config/systemd/user/aurshield-watch.service` | Real-time inotify watch service (installed by `aurshield watch --enable-service`) |
 | `VIRUSTOTAL_API_KEY` *(optional)* | Enables VirusTotal v3 SHA-256 lookups in CLI and GUI |
 | `MALWAREBAZAAR_AUTH_KEY` *(optional)* | Optional abuse.ch MalwareBazaar auth key |
 

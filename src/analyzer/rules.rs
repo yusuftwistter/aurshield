@@ -1,3 +1,4 @@
+use crate::analyzer::deobfuscate::deobfuscate_script;
 use crate::model::{Category, Finding, Severity};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -40,7 +41,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Obfuscation,
                 points: 55,
                 pattern: Regex::new(
-                    r"(?i)(base64\s+(-d|--decode)[^\n]*(\|\s*(ba|z|da)?sh\b|\|\s*eval\b|\|\s*python)|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p[^\n]*\|\s*(ba|z)?sh|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests))",
+                    r"(?i)(base64\s+(-d|--decode)[^\n]*(\|\s*(ba|z|da)?sh\b|\|\s*eval\b|\|\s*python)|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p[^\n]*\|\s*(ba|z)?sh|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests)|(ba|z|da|k|a)?sh\s+-c\s+[\x22']?\$\([^\n]*(base64|b64decode|xxd|curl|wget))",
                 )
                 .unwrap(),
                 title_tr: "Gizlenmiş (obfuscated) kod çözülüp çalıştırılıyor",
@@ -199,6 +200,36 @@ fn compiled_rules() -> &'static [LineRule] {
                 explanation_en: "Detected indicators associated with unauthorized cryptocurrency mining.",
                 only_in_install_or_package: false,
             },
+            LineRule {
+                id: "AS015",
+                severity: Severity::Critical,
+                category: Category::CredentialTheft,
+                points: 55,
+                pattern: Regex::new(
+                    r"(?i)(discord(ptb|canary)?[^\n]{0,80}(local storage|leveldb)|telegram desktop[^\n]{0,40}tdata|\.config[\\/]+discord[\\/]|(^|[\\/])tdata[\\/]|(discord|telegram)[^\n]{0,60}(tokens?\.txt|local state))",
+                )
+                .unwrap(),
+                title_tr: "Discord / Telegram oturum ve token deposuna erişim",
+                title_en: "Access to Discord / Telegram session token store",
+                explanation_tr: "Betik Discord veya Telegram'ın oturum verilerini (token, tdata) okumaya çalışıyor. Hesap çalan bilgi hırsızı (token grabber) betiklerinin en yaygın imzasıdır.",
+                explanation_en: "Script accesses Discord or Telegram session storage (tokens, tdata), the classic signature of an account-stealing token grabber.",
+                only_in_install_or_package: false,
+            },
+            LineRule {
+                id: "AS016",
+                severity: Severity::High,
+                category: Category::DownloadAndExecute,
+                points: 40,
+                pattern: Regex::new(
+                    r"(?i)(discord(app)?\.com/api/webhooks/|api\.telegram\.org/bot|webhook\.site|pastebin\.com/raw/|transfer\.sh/|requestbin\.(com|net)|pipedream\.net/|canarytokens\.(com|org)|ngrok(-free)?\.(io|app)/)",
+                )
+                .unwrap(),
+                title_tr: "Şüpheli veri sızdırma (exfil) uç noktası",
+                title_en: "Suspicious data exfiltration endpoint",
+                explanation_tr: "Kod, çalınan verileri dışarı aktarmak için sık kullanılan webhook / anlık dosya paylaşımı / tünel servislerinden birine bağlanıyor. Meşru bir paket betiğinde beklenmeyen bir hedeftir.",
+                explanation_en: "Code references a webhook, paste, tunnel or request-bin host commonly used to exfiltrate stolen data; unexpected in legitimate package scripts.",
+                only_in_install_or_package: false,
+            },
         ]
     })
 }
@@ -269,28 +300,7 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
         }
 
         // Track PKGBUILD function boundaries
-        if filename == "PKGBUILD" {
-            if trimmed.starts_with("package()")
-                || trimmed.starts_with("package_")
-                || trimmed.starts_with("function package")
-            {
-                current_ctx = ScriptContext::PkgbuildPackage;
-                brace_depth = count_braces(trimmed);
-            } else if trimmed.starts_with("prepare()")
-                || trimmed.starts_with("build()")
-                || trimmed.starts_with("check()")
-                || trimmed.starts_with("pkgver()")
-            {
-                current_ctx = ScriptContext::PkgbuildPrepareOrBuild;
-                brace_depth = count_braces(trimmed);
-            } else if brace_depth > 0 {
-                brace_depth += count_braces(trimmed);
-                if brace_depth <= 0 {
-                    brace_depth = 0;
-                    current_ctx = ScriptContext::PkgbuildTopLevel;
-                }
-            }
-        }
+        update_pkgbuild_context(filename, trimmed, &mut current_ctx, &mut brace_depth);
 
         // Strip trailing inline comments outside quotes for matching
         let code_part = strip_inline_comment(trimmed);
@@ -359,7 +369,132 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
         }
     }
 
+    // 2. Deobfuscation shadow pass: resolve simple shell obfuscation tricks and re-scan
+    scan_deobfuscated_content(filename, content, is_install_hook, &mut findings);
+
     findings
+}
+
+fn update_pkgbuild_context(
+    filename: &str,
+    trimmed: &str,
+    current_ctx: &mut ScriptContext,
+    brace_depth: &mut i32,
+) {
+    if filename != "PKGBUILD" {
+        return;
+    }
+    if trimmed.starts_with("package()")
+        || trimmed.starts_with("package_")
+        || trimmed.starts_with("function package")
+    {
+        *current_ctx = ScriptContext::PkgbuildPackage;
+        *brace_depth = count_braces(trimmed);
+    } else if trimmed.starts_with("prepare()")
+        || trimmed.starts_with("build()")
+        || trimmed.starts_with("check()")
+        || trimmed.starts_with("pkgver()")
+    {
+        *current_ctx = ScriptContext::PkgbuildPrepareOrBuild;
+        *brace_depth = count_braces(trimmed);
+    } else if *brace_depth > 0 {
+        *brace_depth += count_braces(trimmed);
+        if *brace_depth <= 0 {
+            *brace_depth = 0;
+            *current_ctx = ScriptContext::PkgbuildTopLevel;
+        }
+    }
+}
+
+/// Re-runs the line rules against the deobfuscated shadow copy of the script and reports only
+/// findings that the raw text did not already produce on the same (rule, line) pair.
+fn scan_deobfuscated_content(
+    filename: &str,
+    content: &str,
+    is_install_hook: bool,
+    findings: &mut Vec<Finding>,
+) {
+    let normalized = deobfuscate_script(content);
+    if normalized == content {
+        return;
+    }
+
+    let mut seen: std::collections::HashSet<(String, usize)> = findings
+        .iter()
+        .filter_map(|f| f.line.map(|l| (f.rule_id.clone(), l)))
+        .collect();
+
+    let mut current_ctx = if is_install_hook {
+        ScriptContext::InstallHook
+    } else if filename == "PKGBUILD" {
+        ScriptContext::PkgbuildTopLevel
+    } else {
+        ScriptContext::AuxiliaryScript
+    };
+    let mut brace_depth: i32 = 0;
+    let mut chrome_sandbox_vars: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+
+    for (idx, raw_line) in normalized.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        update_pkgbuild_context(filename, trimmed, &mut current_ctx, &mut brace_depth);
+
+        let code_part = strip_inline_comment(trimmed);
+        if code_part.is_empty() {
+            continue;
+        }
+
+        update_chrome_sandbox_vars(code_part, &mut chrome_sandbox_vars);
+
+        let in_restricted_ctx = matches!(
+            current_ctx,
+            ScriptContext::InstallHook | ScriptContext::PkgbuildPackage
+        );
+
+        for rule in compiled_rules() {
+            if rule.only_in_install_or_package && !in_restricted_ctx {
+                continue;
+            }
+            if !rule.pattern.is_match(code_part) {
+                continue;
+            }
+            if rule.id == "AS006" && localhost_ip_regex().is_match(code_part) {
+                continue;
+            }
+            if rule.id == "AS009" && is_safe_chrome_sandbox_chmod(code_part, &chrome_sandbox_vars) {
+                continue;
+            }
+            let key = (rule.id.to_string(), line_no);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.insert(key);
+            findings.push(Finding {
+                rule_id: rule.id.to_string(),
+                severity: rule.severity,
+                category: rule.category,
+                title_tr: format!("{} (gizlenmiş ifade çözümlendi)", rule.title_tr),
+                title_en: format!("{} (obfuscated expression resolved)", rule.title_en),
+                explanation_tr: format!(
+                    "{} Gizleme (dize birleştirme / değişken / base64) çözümlendikten sonra tespit edildi.",
+                    rule.explanation_tr
+                ),
+                explanation_en: format!(
+                    "{} Detected after resolving string-splitting / variable / base64 obfuscation.",
+                    rule.explanation_en
+                ),
+                file: Some(filename.to_string()),
+                line: Some(line_no),
+                snippet: Some(truncate_snippet(code_part)),
+                points: rule.points,
+            });
+        }
+    }
 }
 
 fn is_emoji_or_script_join_neighbor(ch: char) -> bool {

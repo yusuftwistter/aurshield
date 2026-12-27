@@ -165,6 +165,25 @@ enum Commands {
         #[arg(long)]
         check: bool,
     },
+
+    /// Gerçek zamanlı dosya izleme (inotify): İndirilenler, Masaüstü ve /tmp'ye düşen dosyaları anında tarar
+    Watch {
+        /// Varsayılan listeye ek olarak izlenecek klasörler
+        #[arg(long = "path")]
+        paths: Vec<String>,
+
+        /// Gerçek zamanlı izlemeyi systemd --user servisi olarak kur ve başlat
+        #[arg(long)]
+        enable_service: bool,
+
+        /// Gerçek zamanlı izleme servisini kapat
+        #[arg(long)]
+        disable_service: bool,
+
+        /// İzleme servisinin durumunu göster
+        #[arg(long)]
+        status: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -669,6 +688,142 @@ fn main() {
                     eprintln!("{} {e}", "[HATA]".red().bold());
                     process::exit(1);
                 }
+            }
+        }
+
+        Commands::Watch {
+            paths,
+            enable_service,
+            disable_service,
+            status,
+        } => {
+            use aurshield::analyzer::system_scan::scan_file_for_watch;
+            use aurshield::integration::watch::{
+                configure_watch_service, default_watch_paths, get_watch_service_status,
+                run_watch_loop,
+            };
+            use aurshield::settings::AppSettings;
+            use std::collections::HashMap;
+            use std::sync::atomic::AtomicBool;
+            use std::sync::Arc;
+            use std::time::{Duration, Instant};
+
+            if enable_service {
+                match configure_watch_service(true) {
+                    Ok(st) => {
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                        } else {
+                            println!("{} {}", "[İZLEME]".green().bold(), st.message);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{} {e}", "[HATA]".red().bold());
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
+            if disable_service {
+                match configure_watch_service(false) {
+                    Ok(st) => {
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                        } else {
+                            println!("{} {}", "[İZLEME]".yellow().bold(), st.message);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{} {e}", "[HATA]".red().bold());
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
+            if status {
+                let st = get_watch_service_status();
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+                } else {
+                    println!(
+                        "{} {} (Servis: {})",
+                        "[İZLEME]".cyan().bold(),
+                        st.message,
+                        st.unit_path
+                    );
+                }
+                return;
+            }
+
+            let watch_paths: Vec<std::path::PathBuf> = if paths.is_empty() {
+                default_watch_paths()
+            } else {
+                paths.iter().map(std::path::PathBuf::from).collect()
+            };
+            if watch_paths.is_empty() {
+                eprintln!(
+                    "{} İzlenecek klasör bulunamadı. --path <klasör> ile yol belirtebilirsiniz.",
+                    "[HATA]".red().bold()
+                );
+                process::exit(1);
+            }
+            let settings = AppSettings::load();
+            println!(
+                "{} Gerçek zamanlı izleme başladı ({} klasör). Çıkmak için Ctrl+C.",
+                "[İZLEME]".green().bold(),
+                watch_paths.len()
+            );
+            for p in &watch_paths {
+                println!("  • {}", p.display());
+            }
+            let mut recent: HashMap<std::path::PathBuf, Instant> = HashMap::new();
+            let result = run_watch_loop(&watch_paths, Arc::new(AtomicBool::new(false)), |file| {
+                let now = Instant::now();
+                if let Some(prev) = recent.get(file) {
+                    if now.duration_since(*prev) < Duration::from_secs(3) {
+                        return;
+                    }
+                }
+                recent.insert(file.to_path_buf(), now);
+                let findings = scan_file_for_watch(file, &settings);
+                let actionables: Vec<_> = findings
+                    .iter()
+                    .filter(|f| f.is_actionable_threat())
+                    .collect();
+                if actionables.is_empty() {
+                    return;
+                }
+                println!(
+                    "{} {} ({} tehdit)",
+                    "[TEHDİT]".red().bold(),
+                    file.display(),
+                    actionables.len()
+                );
+                for f in &actionables {
+                    println!(
+                        "  [{}] [{}] {}",
+                        f.severity.label(lang),
+                        f.rule_id,
+                        match lang {
+                            Language::Tr => &f.title_tr,
+                            Language::En => &f.title_en,
+                        }
+                    );
+                }
+                if settings.notifications_enabled {
+                    let title = format!("AurShield — Tehdit Tespit Edildi!");
+                    let body = format!(
+                        "{}: {} tehdit bulundu ({}).",
+                        file.display(),
+                        actionables.len(),
+                        actionables[0].rule_id
+                    );
+                    aurshield::integration::notify::send_desktop_notification(&title, &body, true);
+                }
+            });
+            if let Err(e) = result {
+                eprintln!("{} {e}", "[HATA]".red().bold());
+                process::exit(1);
             }
         }
     }

@@ -229,17 +229,29 @@ pub fn collect_scannable_files(dir: &Path) -> Result<BTreeMap<String, String>, A
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name == "PKGBUILD"
-            || name.ends_with(".install")
-            || name.ends_with(".sh")
-            || name.ends_with(".service")
-        {
+        if is_aur_scannable_filename(name) {
             if let Ok(content) = fs::read_to_string(&path) {
                 files.insert(name.to_string(), content);
             }
         }
     }
     Ok(files)
+}
+
+/// File names that may contain executable build logic inside a local AUR package directory.
+fn is_aur_scannable_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name == "PKGBUILD"
+        || lower.ends_with(".install")
+        || lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".py")
+        || lower.ends_with(".pl")
+        || lower.ends_with(".js")
+        || lower.ends_with(".desktop")
+        || lower.ends_with(".service")
+        || lower.ends_with(".timer")
 }
 
 fn read_commit_files(repo_dir: &Path, commit: &str) -> Result<BTreeMap<String, String>, AurError> {
@@ -252,11 +264,7 @@ fn read_commit_files(repo_dir: &Path, commit: &str) -> Result<BTreeMap<String, S
     let mut files = BTreeMap::new();
     for name in String::from_utf8_lossy(&ls.stdout).lines() {
         let name = name.trim();
-        if name == "PKGBUILD"
-            || name.ends_with(".install")
-            || name.ends_with(".sh")
-            || name.ends_with(".service")
-        {
+        if is_aur_scannable_filename(name) {
             let spec = format!("{commit}:{name}");
             let show = Command::new("git")
                 .current_dir(repo_dir)

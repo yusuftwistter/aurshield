@@ -10,10 +10,11 @@ use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-/// Multi-source verified malware SHA-256 feed (updated hourly, ~131K hashes, no API key required).
+/// Multi-source verified malware SHA-256 feeds (merged hourly, ~196K hashes, no API key required).
 const SHA256_FEED_URLS: &[&str] = &[
     "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-aa.txt",
-    "https://raw.githubusercontent.com/amitambekar510/Malicious-Hash-Threat-List/main/malicious_SHA256_hashes_aa.txt",
+    "https://raw.githubusercontent.com/romainmarcoux/malicious-hash/main/full-hash-sha256-ab.txt",
+    "https://raw.githubusercontent.com/sergelacombe/malware_sha256_hashes/main/malware_sha256_hashes.txt",
 ];
 
 /// High-confidence malicious C2 / attacker IP feeds (IPsum level 3+ + Feodo Tracker botnet C2).
@@ -289,27 +290,30 @@ pub fn update_local_signature_db() -> Result<LocalSigDbStatus, String> {
     let mut fetched_any = false;
     let mut errors = Vec::new();
 
-    // 1. Malware SHA-256 hashes (atomic write + size/count safety cap)
+    // 1. Malware SHA-256 hashes (merge every reachable feed, atomic write + size/count safety cap)
+    let mut merged_hashes: HashSet<String> = HashSet::new();
     for url in SHA256_FEED_URLS {
         match http.get(*url).send() {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(text) = resp.text() {
                     if text.len() <= MAX_FEED_BYTES {
-                        let parsed: Vec<String> = parse_sha256_feed(&text)
-                            .into_iter()
-                            .take(MAX_HASH_ENTRIES)
-                            .collect();
-                        if !parsed.is_empty() {
-                            let _ = atomic_write_text(&hashes_file(), &parsed.join("\n"));
-                            fetched_any = true;
-                            break;
-                        }
+                        merged_hashes.extend(
+                            parse_sha256_feed(&text)
+                                .into_iter()
+                                .take(MAX_HASH_ENTRIES),
+                        );
                     }
                 }
             }
             Ok(resp) => errors.push(format!("SHA-256 feed HTTP {}", resp.status())),
             Err(e) => errors.push(format!("SHA-256 feed: {e}")),
         }
+    }
+    if !merged_hashes.is_empty() {
+        let mut hash_list: Vec<String> = merged_hashes.into_iter().take(MAX_HASH_ENTRIES).collect();
+        hash_list.sort_unstable();
+        let _ = atomic_write_text(&hashes_file(), &hash_list.join("\n"));
+        fetched_any = true;
     }
 
     // 2. Malicious C2 / attacker IP feeds (merge all reachable feeds, atomic write)

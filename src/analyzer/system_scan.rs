@@ -17,11 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB for text scripts
-const MAX_ELF_FILE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB for ELF binaries
+const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB for text/script files
+const MAX_ELF_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB for ELF binaries & AppImages
+const MAX_HASH_FILE_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB streaming SHA-256 limit
 const MAX_FILES_QUICK: usize = 4_000;
 const MAX_FILES_APPS: usize = 6_000;
-const MAX_FILES_DEEP: usize = 25_000;
+const MAX_FILES_DEEP: usize = 50_000;
 const MAX_WALK_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +95,15 @@ pub struct SystemScanReport {
     pub skipped_large_files: usize,
     pub scanned_locations: Vec<String>,
     pub findings: Vec<Finding>,
+}
+
+/// Lightweight single-file scan used by the realtime inotify watcher: reuses the exact same
+/// scanning pipeline as `av path`/quick scans but does not write scan history or spawn ClamAV.
+pub fn scan_file_for_watch(path: &Path, settings: &AppSettings) -> Vec<Finding> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut state = ScanState::new(settings.clone(), usize::MAX, cancel, |_| {});
+    scan_single_file(&mut state, path);
+    state.findings
 }
 
 struct ScanState<'a> {
@@ -230,9 +240,20 @@ impl<'a> ScanState<'a> {
     fn is_excluded(&self, path: &Path) -> bool {
         let s = path.to_string_lossy();
         for ex in &self.settings.excluded_paths {
-            if !ex.is_empty() && s.starts_with(ex.as_str()) {
-                return true;
+            let ex = ex.trim().trim_end_matches('/');
+            if ex.is_empty() {
+                continue;
             }
+            let under_ex = s == ex || s.starts_with(&format!("{ex}/"));
+            if !under_ex {
+                continue;
+            }
+            // `/dev` is excluded as a pseudo-filesystem, but `/dev/shm` is a real tmpfs staging
+            // area malware abuses — keep it scannable unless the user excluded it explicitly.
+            if ex == "/dev" && (s == "/dev/shm" || s.starts_with("/dev/shm/")) {
+                continue;
+            }
+            return true;
         }
         is_aurshield_self_path(path)
     }
@@ -272,26 +293,36 @@ impl<'a> ScanState<'a> {
     }
 }
 
-/// Returns `true` for AurShield's own binaries, AppImage bundles, rulepack, signature DB,
-/// quarantine vault, and runtime directories to prevent antivirus self-detection false positives.
+/// Returns `true` ONLY for AurShield's real installation artifacts (binaries, AppImage bundles,
+/// rulepack, signature DB, quarantine vault and runtime directories). A random user directory or
+/// file that merely happens to be named `aurshield` is NOT exempted, so malware cannot dodge a
+/// scan by choosing that name.
 pub fn is_aurshield_self_path(path: &Path) -> bool {
     let s = path.to_string_lossy();
-    if s.contains("aurshield/quarantine")
-        || s.contains("aurshield/rules")
-        || s.contains("aurshield/db")
-        || s.contains("/.local/share/aurshield")
-        || s.contains("/.config/aurshield")
-        || s.contains("/usr/share/aurshield")
-        || s.contains("/tmp/.mount_AurShi")
-        || s.contains("/tmp/aurshield-update-")
+    let text = s.as_ref();
+    if text.contains("/.local/share/aurshield")
+        || text.contains("/.config/aurshield")
+        || text.contains("/usr/share/aurshield")
+        || text.contains("/var/lib/aurshield")
+        || text.starts_with("/usr/share/doc/aurshield")
+        || text.contains("/tmp/.mount_AurShi")
+        || text.contains("/tmp/aurshield-update-")
     {
+        return true;
+    }
+    if matches!(
+        text,
+        "/usr/bin/aurshield"
+            | "/usr/bin/aurshield-gui"
+            | "/usr/local/bin/aurshield"
+            | "/usr/local/bin/aurshield-gui"
+            | "/etc/pacman.d/hooks/00-aurshield.hook"
+            | "/usr/share/applications/org.aurshield.desktop.desktop"
+    ) {
         return true;
     }
     if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
         let lower = fname.to_ascii_lowercase();
-        if matches!(lower.as_str(), "aurshield" | "aurshield-gui" | "00-aurshield.hook") {
-            return true;
-        }
         if lower.starts_with("aurshield-") && lower.ends_with(".appimage") {
             return true;
         }
@@ -406,23 +437,38 @@ where
         AvScanMode::Full => {
             state.set_stage(0, 30, "1/4 Hızlı Noktalar");
             scan_quick_locations(&mut state);
-            if !state.is_cancelled() {
-                state.set_stage(30, 70, "2/4 Kurulu Uygulamalar");
+            if !state.is_cancelled() && !state.hit_file_limit() {
+                state.set_stage(30, 62, "2/4 Kurulu Uygulamalar");
                 scan_installed_apps(&mut state);
             }
             if !state.is_cancelled() && settings.proc_scan_enabled {
-                state.set_stage(70, 82, "");
+                state.set_stage(62, 72, "");
                 state.set_phase("3/4 Canlı Bellek & Süreçler (/proc)", 40, "/proc");
                 run_live_process_audit(&mut state);
             }
-            let opt = PathBuf::from("/opt");
-            if !state.is_cancelled() && opt.is_dir() {
-                state.locations.push("/opt".to_string());
-                state.set_stage(82, 99, "");
-                state.set_phase("4/4 /opt Uygulamaları Taranıyor", 25, "/opt");
-                walk_and_scan(&mut state, &opt, 0);
+            // 4/4: system-wide locations beyond the quick set. Small, high-value directories
+            // (/etc, /usr/local) come before the huge /usr tree so the file cap cannot starve them.
+            let existing_full_dirs: Vec<PathBuf> = full_scan_targets()
+                .into_iter()
+                .filter(|d| d.is_dir() && !state.is_excluded(d))
+                .collect();
+            let total_dirs = existing_full_dirs.len().max(1);
+            state.set_stage(72, 99, "4/4 Sistem Geneli");
+            for (idx, dir) in existing_full_dirs.iter().enumerate() {
+                if state.is_cancelled() || state.hit_file_limit() {
+                    break;
+                }
+                state.locations.push(dir.display().to_string());
+                let local_pct = ((idx * 100) / total_dirs) as u8;
+                state.set_phase(
+                    &format!("4/4 Sistem Geneli: {}", dir.display()),
+                    local_pct,
+                    &dir.display().to_string(),
+                );
+                walk_and_scan(&mut state, dir, 0);
             }
-            "Tam Sistem Taraması (Başlangıç, Kurulu Uygulamalar, Mağazalar, /proc & /opt)".to_string()
+            "Tam Sistem Taraması (Başlangıç, Kurulu Uygulamalar, Mağazalar, /proc, $HOME, /usr, /etc, /var, /opt)"
+                .to_string()
         }
     };
 
@@ -837,6 +883,21 @@ pub fn is_aur_store_cache_dir(path: &Path) -> bool {
         || s.contains("/var/cache/aura")
 }
 
+/// System-wide directory list for `av full` beyond the quick locations: the user's home comes
+/// first, then small high-value system directories before the huge `/usr` tree.
+fn full_scan_targets() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = env::var("HOME") {
+        if !home.trim().is_empty() {
+            dirs.push(PathBuf::from(home));
+        }
+    }
+    for dir in ["/usr/local", "/etc", "/var", "/opt", "/srv", "/usr"] {
+        dirs.push(PathBuf::from(dir));
+    }
+    dirs
+}
+
 fn walk_and_scan(state: &mut ScanState, dir: &Path, depth: usize) {
     walk_and_scan_with_limit(state, dir, depth, MAX_WALK_DEPTH);
 }
@@ -873,6 +934,10 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
         }
 
         if meta.is_dir() {
+            // Official package cache is audited through installed-apps / hook paths, never walked blindly
+            if path == Path::new("/var/cache/pacman/pkg") {
+                continue;
+            }
             // Skip heavy dev/git metadata dirs & live AppImage FUSE mounts during antivirus walk
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if matches!(name, ".git" | "node_modules" | "target" | ".cargo" | ".rustup")
@@ -923,7 +988,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let is_appimage = fname.to_ascii_lowercase().ends_with(".appimage");
 
-    // Cap regular ELF files at 16 MiB, AppImages stream-read first 32 MiB
+    // Cap regular ELF files and AppImages at 64 MiB; larger files are still SHA-256 hashed below
     if !is_appimage && size > MAX_ELF_FILE_BYTES {
         state.skipped_large_files += 1;
         return;
@@ -937,9 +1002,9 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     state.emit_progress(&display_path, state.files_scanned == 1);
     let start_idx = state.findings.len();
 
-    // 0. Embedded offline SHA-256 signature DB check (EICAR + MalwareBazaar feed, zero ClamAV needed)
+    // 0. Embedded offline SHA-256 signature DB check (EICAR + merged malware feeds, zero ClamAV needed)
     let mut file_sha256: Option<String> = None;
-    if size <= 32 * 1024 * 1024 {
+    if size <= MAX_HASH_FILE_BYTES {
         if let Ok(hash) = crate::analyzer::threat_intel::sha256_file(path) {
             if let Some(hit) = crate::analyzer::sig_db::check_file_hash_local(&display_path, &hash)
             {
@@ -975,11 +1040,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         if n > 0 {
             // 2. ELF Executable & AppImage inspection (un-sandboxed Linux executables)
             if (n >= 4 && header == *b"\x7fELF") || is_appimage {
-                let max_read = if is_appimage {
-                    32 * 1024 * 1024
-                } else {
-                    MAX_ELF_FILE_BYTES
-                };
+                let max_read = MAX_ELF_FILE_BYTES;
                 let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
                 bytes.extend_from_slice(&header[..n]);
                 let mut limited = file.take(max_read.saturating_sub(n as u64));
@@ -1022,6 +1083,18 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
                         }
                         if state.settings.yara_enabled {
                             found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
+                            let shadow =
+                                crate::analyzer::deobfuscate::deobfuscate_script(&content);
+                            if shadow != content {
+                                for f in scan_bytes_with_yara(&display_path, shadow.as_bytes()) {
+                                    let already_seen = found.iter().any(|existing| {
+                                        existing.rule_id == f.rule_id && existing.file == f.file
+                                    });
+                                    if !already_seen {
+                                        found.push(f);
+                                    }
+                                }
+                            }
                         }
                         state.findings.extend(found);
                     }
@@ -1125,18 +1198,72 @@ fn scan_elf_standalone(state: &mut ScanState, filepath: &str, bytes: &[u8]) {
 }
 
 fn is_scannable_text_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
     fname == "PKGBUILD"
+        || fname == "crontab"
         || fname.starts_with(".bash")
         || fname.starts_with(".zsh")
         || fname == ".profile"
-        || fname == "crontab"
-        || fname.ends_with(".install")
-        || fname.ends_with(".sh")
-        || fname.ends_with(".bash")
-        || fname.ends_with(".zsh")
-        || fname.ends_with(".py")
-        || fname.ends_with(".pl")
-        || fname.ends_with(".desktop")
-        || fname.ends_with(".service")
-        || fname.ends_with(".timer")
+        || lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".install")
+        || lower.ends_with(".py")
+        || lower.ends_with(".pl")
+        || lower.ends_with(".pm")
+        || lower.ends_with(".rb")
+        || lower.ends_with(".php")
+        || lower.ends_with(".lua")
+        || lower.ends_with(".js")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".ps1")
+        || lower.ends_with(".desktop")
+        || lower.ends_with(".service")
+        || lower.ends_with(".timer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_scan_targets_cover_home_and_system_dirs() {
+        let targets = full_scan_targets();
+        let display: Vec<String> = targets.iter().map(|p| p.display().to_string()).collect();
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                assert_eq!(display.first().map(String::as_str), Some(home.as_str()));
+            }
+        }
+        for expected in ["/usr/local", "/etc", "/var", "/opt", "/srv", "/usr"] {
+            assert!(
+                display.iter().any(|d| d == expected),
+                "missing {expected}: {display:?}"
+            );
+        }
+        let etc_pos = display.iter().position(|d| d == "/etc").unwrap();
+        let usr_pos = display.iter().position(|d| d == "/usr").unwrap();
+        assert!(
+            etc_pos < usr_pos,
+            "/etc must be scanned before /usr: {display:?}"
+        );
+    }
+
+    #[test]
+    fn dev_shm_is_scannable_while_dev_pseudo_fs_is_excluded() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let state = ScanState::new(AppSettings::default(), 100, cancel, |_| {});
+        assert!(state.is_excluded(Path::new("/proc/1/status")));
+        assert!(state.is_excluded(Path::new("/dev/mem")));
+        assert!(!state.is_excluded(Path::new("/dev/shm")));
+        assert!(!state.is_excluded(Path::new("/dev/shm/payload.sh")));
+        assert!(!state.is_excluded(Path::new(
+            "/home/user/Downloads/aurshield/payload.sh"
+        )));
+        assert!(state.is_excluded(Path::new("/usr/bin/aurshield")));
+    }
 }

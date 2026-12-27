@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Aşamasında (`v0.2.5`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (39/39) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+> **Beta Aşamasında (`v0.3.0`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (49/49) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
 >
 > * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
 > * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
@@ -101,21 +101,23 @@ flowchart LR
     CLI["aurshield CLI\n(paru/yay Sarmalayıcı)"]
     Hook["Pacman ALPM Hook\n(PreTransaction)"]
     Timer["systemd --user Timer\n(Otomatik Tarama)"]
+    Watch["aurshield watch\n(inotify Gerçek Zamanlı İzleme)"]
 
     User --> GUI
     User --> CLI
     Hook --> Engine
     Timer --> Engine
+    Watch --> Engine
     GUI --> Engine
     CLI --> Engine
 
     subgraph Engine["Ortak Rust Güvenlik Çekirdeği"]
-      S1["Statik PKGBUILD & .install\n(AS001–AS206)"]
+      S1["Statik PKGBUILD & .install\n(AS001–AS016 + deobfuscation)"]
       S2["AUR İtibar & Typosquatting\n(AS301–AS306)"]
       S3["Git Güncelleme Diff\n(AS401–AS402)"]
       S4[".pkg.tar.zst & ELF Arşiv\n(AS501–AS507, ELF001–007)"]
       S5["Antivirüs & Canlı /proc\n(AV001–006, PROC001–006)"]
-      S6["Yerleşik İmza DB + YARA\n(154K+ IOC, YARA001–014)"]
+      S6["Yerleşik İmza DB + YARA\n(197K+ IOC, YARA001–014)"]
     end
 
     Engine --> Vault["Karantina Kasası & Geçmiş\n(~/.local/share/aurshield)"]
@@ -126,13 +128,14 @@ flowchart LR
 
 | Kural Grubu | Örnek Tehditler |
 | :--- | :--- |
-| **`AS001` – `AS014`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), SSH/tarayıcı/kripto cüzdan hırsızlığı, `/etc/ld.so.preload` & `/etc/sudoers` müdahalesi, ham IP indirmeleri, `.install`/`package()` içinde ağ erişimi, `.bashrc`/`cron` kalıcılığı, `chmod +s` SUID yükseltme, Trojan Source (gizli/yön değiştiren Unicode) |
+| **`AS001` – `AS016`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), SSH/tarayıcı/kripto cüzdan hırsızlığı, `/etc/ld.so.preload` & `/etc/sudoers` müdahalesi, ham IP indirmeleri, `.install`/`package()` içinde ağ erişimi, `.bashrc`/`cron` kalıcılığı, `chmod +s` SUID yükseltme, Trojan Source (gizli/yön değiştiren Unicode), Discord/Telegram token deposu erişimi (`AS015`) ve veri sızdırma uç noktaları (`AS016`) |
+| **Deobfuscation Ön Katmanı** | `"ht""tp://"` dize parçalama, `a=cu; b=rl; ${a}${b}` değişken birleştirme, `bas""h` boş tırnak hilesi, `${SHELL:-bash}` varsayılan genişletme ve gömülü Base64/hex blokları çözümlenip kurallar ikinci kez çalıştırılır |
 | **`AS201` – `AS206`** | Şifresiz `http://` kaynakları, tanınmayan `-bin` barındırıcıları, eksik/zayıf hash (`MD5`/`SHA1`), VCS (`git+`) dışı uzak dosyalarda `SKIP` checksum |
 | **`AS301` – `AS306`** | Sahipsiz (orphan) paketler, çok yeni ve düşük oylu `-bin` paketler, popüler Arch Linux/AUR paketlerine 1–2 harf benzeyen taklit adlar (*typosquatting*) |
 | **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
 | **`AS501` – `AS507`** | Derlenmiş `.pkg.tar.zst` arşivinde `/etc/ld.so.preload`, `/etc/sudoers*`, `/etc/cron.*`, SUID/SGID bitleri, ELF ikililerinde madenci (`xmrig`/`stratum+tcp://`) ve tarayıcı şifre hırsızı izleri |
 | **`AV001` – `AV006`** | Sistemde aktif `/etc/ld.so.preload` rootkit kontrolü, zararlı `.desktop` `Exec=` kısayolları, ELF/AppImage madenci ve infostealer taraması, `/etc/pacman.conf` üzerinde `SigLevel = Never` olan 3. parti depolar |
-| **`SIG001` – `SIG003` (Yerleşik İmza DB)** | **Ek yazılım gerekmeden** çalışan saf Rust çevrimdışı imza veritabanı (`~/.local/share/aurshield/db/`): 131K+ SHA-256 hash, 20K+ C2 IP, 2.9K+ URLhaus zararlı alan adı ve EICAR test imzası (`aurshield update-db` ile sudo'suz güncellenir) |
+| **`SIG001` – `SIG003` (Yerleşik İmza DB)** | **Ek yazılım gerekmeden** çalışan saf Rust çevrimdışı imza veritabanı (`~/.local/share/aurshield/db/`): 3 bağımsız kaynaktan birleştirilen 197K+ SHA-256 hash, 21K+ C2 IP, 3K+ URLhaus zararlı alan adı ve EICAR test imzası (`aurshield update-db` ile sudo'suz güncellenir) |
 | **`YARA001` – `YARA014` + Özel** | Komut geçmişi silici, user `systemd` arka kapısı, `insmod` rootkit, pano kripto-clipper, fileless `memfd`, Kinsing, Mirai, BPFDoor, SSH `authorized_keys` arka kapısı, Discord/Telegram token hırsızı, ransomware, script ters kabukları, sahte `sudo` parola avcısı, C2 beacon + `~/.config/aurshield/rules/*.yar` |
 | **`ELF001` – `ELF007`** | Derin ELF ikili analizi: UPX + yüksek Shannon entropisi (şifreli zero-day ikililer), `memfd_create`/`fexecve` fileless yürütme, gömülü genel IPv4 C2 adresleri |
 | **`PROC001` – `PROC006`** | Canlı `/proc` bellek & çalışan süreç denetimi: RAM'den çalışan `memfd:` süreçler, kendini silen `/tmp` ikilileri, aktif kripto madencileri/ters kabuklar, enjekte `LD_PRELOAD` |
@@ -141,7 +144,8 @@ flowchart LR
 | **`AS601` – `AS603`** | SHA-256 parmak izi ile **abuse.ch MalwareBazaar** ve isteğe bağlı **VirusTotal** tehdit istihbaratı eşleşmeleri |
 
 > **%100 Bağımsız & Güvenli Çalışma:**
-> - **Ek paket gerekmez:** ClamAV veya bubblewrap kurmadan yerleşik **154.000+ imzalı** veritabanı, 14 YARA kuralı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı ve dahili Linux namespace sandbox kutudan çıktığı anda çalışır.
+> - **Ek paket gerekmez:** ClamAV veya bubblewrap kurmadan yerleşik **197.000+ imzalı** veritabanı, 14 YARA kuralı, deobfuscation ön katmanı, derin ELF/entropi motoru, canlı `/proc` bellek tarayıcısı, inotify tabanlı gerçek zamanlı izleme ve dahili Linux namespace sandbox kutudan çıktığı anda çalışır.
+> - **Geniş tarama kapsamı:** Metin taraması `.sh/.bash/.zsh/.py/.pl/.pm/.rb/.php/.lua/.js/.mjs/.cjs/.ts/.tsx/.jsx/.ps1/.desktop/.service/.timer` uzantılarını ve shebang içeren uzantısız betikleri kapsar (8 MiB'a kadar); ELF/AppImage analizi 64 MiB'a, akışlı SHA-256 imza denetimi 256 MiB'a kadar çalışır. `av full` artık `$HOME`, `/usr`, `/usr/local`, `/etc`, `/var`, `/opt`, `/srv` dizinlerini de tarar (50.000 dosya sınırı, sınıra ulaşılırsa raporda bildirilir).
 > - **Asla otomatik silmez:** AurShield hiçbir dosyayı siz onaylamadan otomatik silmez veya karantinaya taşımaz; `/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman` gibi sistem dizinleri kilitlidir.
 > - **Atomik Otomatik Güncelleme & Yanlış-Alarm Kalkanı:** İmza veritabanı günde 1 kez bozulmaz (`.tmp` → `rename`) biçimde güncellenir; resmi imzalı Arch Linux ve dağıtım paketlerinde (Steam, Proton, derleyiciler) sezgisel yanlış alarmlar otomatik bastırılırken kesin SHA-256 virüs eşleşmeleri asla atlanmaz.
 
@@ -157,9 +161,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.2.5-x86_64.AppImage
-  ./AurShield-0.2.5-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.2.5-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.0-x86_64.AppImage
+  ./AurShield-0.3.0-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.3.0-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -167,11 +171,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.2.5-x86_64-linux.tar.gz
-  cd aurshield-0.2.5-x86_64-linux
+  tar -xzf aurshield-0.3.0-x86_64-linux.tar.gz
+  cd aurshield-0.3.0-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.2.5-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.3.0-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Kayıtları Açılınca)*
 Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) yeni hesap kayıtları Arch Linux ekibi tarafından geçici olarak durdurulduğu için AUR yayını kayıtlar açılır açılmaz yapılacaktır:
@@ -288,11 +292,18 @@ aurshield av proc
 # Seçilen herhangi bir klasörü veya dosyayı manuel tara
 aurshield av path ~/Downloads
 
-# Tam sistem taraması
+# Tam sistem taraması ($HOME, /usr, /usr/local, /etc, /var, /opt, /srv, /proc)
 aurshield av full
 
-# Yerleşik 154K+ imzalı çevrimdışı veritabanını güncelle (sudo gerektirmez)
+# Yerleşik 197K+ imzalı çevrimdışı veritabanını güncelle (sudo gerektirmez)
 aurshield update-db
+
+# Gerçek zamanlı dosya izleme (inotify): İndirilenler, Masaüstü, /tmp, /var/tmp, /dev/shm
+aurshield watch
+aurshield watch --path ~/Belgeler          # ek klasör izle
+aurshield watch --enable-service           # systemd --user servisi olarak arka planda çalıştır
+aurshield watch --status
+aurshield watch --disable-service
 
 # Yeni AurShield sürümünü GitHub & AUR üzerinden kontrol et / güncelle
 aurshield self-update --check
@@ -335,10 +346,11 @@ AURSHIELD GÜVENLİK RAPORU  paru-bin
 | :--- | :--- |
 | `~/.config/aurshield/config.json` | Kalıcı uygulama ayarları (otomatik tarama, hassasiyet, güvenilen paketler, hariç tutulan klasörler, dil) |
 | `~/.config/aurshield/rules/*.yar` | Kullanıcının veya topluluğun ekleyebileceği özel YARA imza dosyaları |
-| `~/.local/share/aurshield/db/` | Yerleşik çevrimdışı virüs imza veritabanı (~131K SHA-256 hash, ~20K C2 IP, ~2.9K zararlı alan adı) |
+| `~/.local/share/aurshield/db/` | Yerleşik çevrimdışı virüs imza veritabanı (~197K SHA-256 hash, ~21K C2 IP, ~3K zararlı alan adı) |
 | `~/.local/share/aurshield/quarantine/` | İzole edilmiş zararlı dosyaların karantina kasası (`chmod 600` ile çalıştırılmaz hâlde) |
 | `~/.local/share/aurshield/history.json` | Son 50 taramanın geçmiş kayıtları |
 | `~/.config/systemd/user/aurshield-autoscan.timer` | Otomatik arka plan taraması için `systemd` zamanlayıcısı |
+| `~/.config/systemd/user/aurshield-watch.service` | Gerçek zamanlı inotify izleme servisi (`aurshield watch --enable-service` ile kurulur) |
 | `VIRUSTOTAL_API_KEY` *(opsiyonel)* | `aurshield hash` ve GUI dosya sorgularında VirusTotal v3 API desteğini etkinleştirir |
 | `MALWAREBAZAAR_AUTH_KEY` *(opsiyonel)* | abuse.ch MalwareBazaar API anahtarı |
 
