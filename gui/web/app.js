@@ -403,6 +403,15 @@ function showToast(msg) {
 const navButtons = Array.from(document.querySelectorAll('.nav-btn'));
 const viewSections = Array.from(document.querySelectorAll('.view-section'));
 
+const mainCanvasEl = document.querySelector('.main-canvas');
+
+function syncMainScrollState() {
+  if (!mainCanvasEl) return;
+  mainCanvasEl.classList.toggle('is-scrolled', mainCanvasEl.scrollTop > 4);
+}
+
+mainCanvasEl?.addEventListener('scroll', syncMainScrollState, { passive: true });
+
 function switchView(viewName) {
   navButtons.forEach(btn => {
     if (btn.dataset.view === viewName) btn.setAttribute('aria-current', 'page');
@@ -411,6 +420,10 @@ function switchView(viewName) {
   viewSections.forEach(sec => {
     sec.hidden = sec.id !== `view-${viewName}`;
   });
+  if (mainCanvasEl) {
+    mainCanvasEl.scrollTop = 0;
+    mainCanvasEl.classList.remove('is-scrolled');
+  }
   if (viewName === 'vault') refreshVaultAndHistory();
 }
 
@@ -445,7 +458,7 @@ function verdictInfo(verdict, targetName) {
   }
   return {
     cardClass: 'state-safe', pillClass: 'badge-safe', stroke: 'var(--success)',
-    pill: tr ? 'GÜVENLE KURABİLİRSİNİZ' : 'SAFE TO INSTALL',
+    pill: tr ? 'Güvenli' : 'Safe',
     headline: tr ? `'${targetName}' temiz ve güvenilir görünüyor` : `'${targetName}' looks clean and safe`,
     sub: tr ? 'Bilinen zararlı yazılım, gizli indirme veya şüpheli bir kurulum adımı tespit edilmedi.' : 'No known malware, hidden downloads, or suspicious install steps detected.'
   };
