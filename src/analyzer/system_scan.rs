@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 const MAX_TEXT_FILE_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB for text scripts
 const MAX_ELF_FILE_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB for ELF binaries
-const MAX_FILES_PER_WALK: usize = 3500;
+const MAX_FILES_QUICK: usize = 4_000;
+const MAX_FILES_APPS: usize = 6_000;
+const MAX_FILES_DEEP: usize = 25_000;
 const MAX_WALK_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +44,15 @@ impl AvScanMode {
             AvScanMode::Full => "full".to_string(),
         }
     }
+
+    pub fn default_file_limit(&self) -> usize {
+        match self {
+            AvScanMode::Quick => MAX_FILES_QUICK,
+            AvScanMode::InstalledApps => MAX_FILES_APPS,
+            AvScanMode::Processes => 0,
+            AvScanMode::ManualPath(_) | AvScanMode::Full => MAX_FILES_DEEP,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +67,8 @@ pub struct ScanProgress {
     pub elapsed_ms: u64,
     pub progress_pct: u8,
     pub cancelled: bool,
+    #[serde(default)]
+    pub file_limit_reached: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +86,12 @@ pub struct SystemScanReport {
     pub verdict: Verdict,
     #[serde(default)]
     pub cancelled: bool,
+    #[serde(default)]
+    pub file_limit_reached: bool,
+    #[serde(default)]
+    pub file_limit: usize,
+    #[serde(default)]
+    pub skipped_large_files: usize,
     pub scanned_locations: Vec<String>,
     pub findings: Vec<Finding>,
 }
@@ -81,6 +100,9 @@ struct ScanState<'a> {
     settings: AppSettings,
     files_scanned: usize,
     apps_checked: usize,
+    max_files: usize,
+    file_limit_reached: bool,
+    skipped_large_files: usize,
     findings: Vec<Finding>,
     locations: Vec<String>,
     foreign_pkgs_cache: Option<std::collections::HashSet<String>>,
@@ -88,12 +110,20 @@ struct ScanState<'a> {
     start: Instant,
     last_emit: Instant,
     phase: String,
+    phase_prefix: String,
+    progress_min: u8,
+    progress_max: u8,
     progress_pct: u8,
     on_progress: Box<dyn FnMut(ScanProgress) + 'a>,
 }
 
 impl<'a> ScanState<'a> {
-    fn new<F>(settings: AppSettings, cancel_flag: Arc<AtomicBool>, on_progress: F) -> Self
+    fn new<F>(
+        settings: AppSettings,
+        max_files: usize,
+        cancel_flag: Arc<AtomicBool>,
+        on_progress: F,
+    ) -> Self
     where
         F: FnMut(ScanProgress) + 'a,
     {
@@ -102,6 +132,9 @@ impl<'a> ScanState<'a> {
             settings,
             files_scanned: 0,
             apps_checked: 0,
+            max_files,
+            file_limit_reached: false,
+            skipped_large_files: 0,
             findings: Vec::new(),
             locations: Vec::new(),
             foreign_pkgs_cache: None,
@@ -111,6 +144,9 @@ impl<'a> ScanState<'a> {
                 .checked_sub(Duration::from_millis(200))
                 .unwrap_or(now),
             phase: String::new(),
+            phase_prefix: String::new(),
+            progress_min: 0,
+            progress_max: 99,
             progress_pct: 0,
             on_progress: Box::new(on_progress),
         }
@@ -120,9 +156,44 @@ impl<'a> ScanState<'a> {
         self.cancel_flag.load(Ordering::Relaxed)
     }
 
-    fn set_phase(&mut self, phase: &str, pct: u8, current_item: &str) {
-        self.phase = phase.to_string();
-        self.progress_pct = pct.min(99);
+    fn hit_file_limit(&mut self) -> bool {
+        if self.max_files > 0 && self.files_scanned >= self.max_files {
+            self.file_limit_reached = true;
+            return true;
+        }
+        false
+    }
+
+    /// Configures a monotonic percentage sub-range `[min_pct, max_pct]` and optional stage prefix
+    /// so nested phases (e.g. Full scan calling Quick + InstalledApps) never jump backwards.
+    fn set_stage(&mut self, min_pct: u8, max_pct: u8, prefix: &str) {
+        self.progress_min = min_pct.min(98);
+        self.progress_max = max_pct.max(self.progress_min).min(99);
+        self.phase_prefix = prefix.to_string();
+        self.progress_pct = self.progress_pct.max(self.progress_min);
+    }
+
+    fn set_phase(&mut self, phase: &str, local_pct: u8, current_item: &str) {
+        let span = self.progress_max.saturating_sub(self.progress_min) as u16;
+        let mapped = self.progress_min.saturating_add(
+            ((span * local_pct.min(100) as u16) / 100) as u8,
+        );
+        self.progress_pct = self.progress_pct.max(mapped).min(99);
+        self.phase = if self.phase_prefix.is_empty() {
+            phase.to_string()
+        } else {
+            let clean = phase
+                .split_once(' ')
+                .and_then(|(first, rest)| {
+                    if first.contains('/') && first.chars().all(|c| c.is_ascii_digit() || c == '/') {
+                        Some(rest)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(phase);
+            format!("{} · {}", self.phase_prefix, clean)
+        };
         self.emit_progress(current_item, true);
     }
 
@@ -151,6 +222,7 @@ impl<'a> ScanState<'a> {
             elapsed_ms: self.start.elapsed().as_millis() as u64,
             progress_pct: self.progress_pct,
             cancelled: self.is_cancelled(),
+            file_limit_reached: self.file_limit_reached,
         };
         (self.on_progress)(progress);
     }
@@ -271,24 +343,43 @@ pub fn run_system_scan_with_progress<F>(
 where
     F: FnMut(ScanProgress),
 {
+    let limit = mode.default_file_limit();
+    run_system_scan_with_progress_and_limit(mode, settings, limit, cancel_flag, on_progress)
+}
+
+/// Runs an antivirus scan with an explicit file walk limit (used by both default modes and tests).
+pub fn run_system_scan_with_progress_and_limit<F>(
+    mode: AvScanMode,
+    settings: &AppSettings,
+    max_files: usize,
+    cancel_flag: Arc<AtomicBool>,
+    on_progress: F,
+) -> SystemScanReport
+where
+    F: FnMut(ScanProgress),
+{
     let start = Instant::now();
     let started_at = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-    let mut state = ScanState::new(settings.clone(), cancel_flag, on_progress);
+    let mut state = ScanState::new(settings.clone(), max_files, cancel_flag, on_progress);
 
     let target_summary = match &mode {
         AvScanMode::Quick => {
+            state.set_stage(0, 82, "");
             scan_quick_locations(&mut state);
             if !state.is_cancelled() && settings.proc_scan_enabled {
-                state.set_phase("4/4 Canlı Bellek & Süreçler (/proc)", 88, "/proc");
+                state.set_stage(82, 99, "");
+                state.set_phase("4/4 Canlı Bellek & Süreçler (/proc)", 40, "/proc");
                 run_live_process_audit(&mut state);
             }
             "Hızlı Sistem & Bellek Taraması (Başlangıç, Cron, /tmp, İndirilenler, /proc)".to_string()
         }
         AvScanMode::InstalledApps => {
+            state.set_stage(0, 99, "");
             scan_installed_apps(&mut state);
             "Kurulu Uygulamalar (AUR + 3. Parti Depolar + Mağazalar + AppImage)".to_string()
         }
         AvScanMode::Processes => {
+            state.set_stage(0, 99, "");
             state.set_phase("1/1 Canlı Bellek & Çalışan Süreçler (/proc)", 50, "/proc");
             run_live_process_audit(&mut state);
             "Canlı Bellek & Çalışan Süreç Taraması (/proc)".to_string()
@@ -296,14 +387,16 @@ where
         AvScanMode::ManualPath(raw) => {
             let p = PathBuf::from(raw.trim());
             state.locations.push(p.display().to_string());
-            state.set_phase("1/2 Seçilen Yol Taranıyor", 25, &p.display().to_string());
+            state.set_stage(0, 84, "");
+            state.set_phase("1/2 Seçilen Yol Taranıyor", 20, &p.display().to_string());
             if p.is_file() {
                 scan_single_file(&mut state, &p);
             } else if p.is_dir() {
                 walk_and_scan(&mut state, &p, 0);
             }
             if !state.is_cancelled() && settings.clamav_enabled && p.exists() {
-                state.set_phase("2/2 Ek İmza Denetimi (ClamAV)", 88, &p.display().to_string());
+                state.set_stage(84, 99, "");
+                state.set_phase("2/2 Ek İmza Denetimi (ClamAV)", 40, &p.display().to_string());
                 state
                     .findings
                     .extend(crate::analyzer::clamav::scan_path_with_clamav(&p));
@@ -311,21 +404,25 @@ where
             p.display().to_string()
         }
         AvScanMode::Full => {
+            state.set_stage(0, 30, "1/4 Hızlı Noktalar");
             scan_quick_locations(&mut state);
             if !state.is_cancelled() {
+                state.set_stage(30, 70, "2/4 Kurulu Uygulamalar");
                 scan_installed_apps(&mut state);
             }
             if !state.is_cancelled() && settings.proc_scan_enabled {
-                state.set_phase("3/4 Canlı Bellek & Süreçler (/proc)", 76, "/proc");
+                state.set_stage(70, 82, "");
+                state.set_phase("3/4 Canlı Bellek & Süreçler (/proc)", 40, "/proc");
                 run_live_process_audit(&mut state);
             }
             let opt = PathBuf::from("/opt");
             if !state.is_cancelled() && opt.is_dir() {
                 state.locations.push("/opt".to_string());
-                state.set_phase("4/4 /opt Uygulamaları Taranıyor", 88, "/opt");
+                state.set_stage(82, 99, "");
+                state.set_phase("4/4 /opt Uygulamaları Taranıyor", 25, "/opt");
                 walk_and_scan(&mut state, &opt, 0);
             }
-            "Tam Sistem, Bellek & Uygulama Taraması".to_string()
+            "Tam Sistem Taraması (Başlangıç, Kurulu Uygulamalar, Mağazalar, /proc & /opt)".to_string()
         }
     };
 
@@ -439,6 +536,9 @@ where
         score,
         verdict,
         cancelled,
+        file_limit_reached: state.file_limit_reached,
+        file_limit: state.max_files,
+        skipped_large_files: state.skipped_large_files,
         scanned_locations: state.locations,
         findings: state.findings,
     }
@@ -744,7 +844,7 @@ fn walk_and_scan(state: &mut ScanState, dir: &Path, depth: usize) {
 fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max_depth: usize) {
     if state.is_cancelled()
         || depth > max_depth
-        || state.files_scanned >= MAX_FILES_PER_WALK
+        || state.hit_file_limit()
         || state.is_excluded(dir)
     {
         return;
@@ -756,7 +856,7 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
     let in_aur_cache = is_aur_store_cache_dir(dir);
 
     for entry in entries.flatten() {
-        if state.is_cancelled() || state.files_scanned >= MAX_FILES_PER_WALK {
+        if state.is_cancelled() || state.hit_file_limit() {
             break;
         }
         let path = entry.path();
@@ -808,7 +908,7 @@ fn walk_and_scan_with_limit(state: &mut ScanState, dir: &Path, depth: usize, max
 }
 
 fn scan_single_file(state: &mut ScanState, path: &Path) {
-    if state.is_cancelled() || state.is_excluded(path) {
+    if state.is_cancelled() || state.hit_file_limit() || state.is_excluded(path) {
         return;
     }
     let Ok(meta) = fs::metadata(path) else {
@@ -825,11 +925,13 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
 
     // Cap regular ELF files at 16 MiB, AppImages stream-read first 32 MiB
     if !is_appimage && size > MAX_ELF_FILE_BYTES {
+        state.skipped_large_files += 1;
         return;
     }
 
     state.files_scanned += 1;
-    if state.files_scanned % 30 == 0 && state.progress_pct < 98 {
+    let stage_cap = state.progress_max.saturating_sub(1).min(98);
+    if state.files_scanned % 30 == 0 && state.progress_pct < stage_cap {
         state.progress_pct += 1;
     }
     state.emit_progress(&display_path, state.files_scanned == 1);

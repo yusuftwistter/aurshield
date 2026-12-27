@@ -66,8 +66,10 @@ const I18N = {
     modeManualTitle: 'Manuel Klasör / Dosya Taraması',
     modeManualDesc: 'İndirdiğiniz bir dosyayı, USB belleği veya seçtiğiniz herhangi bir klasörü derinlemesine tarar.',
     modeFullTitle: 'Tam Sistem Taraması',
-    modeFullDesc: 'Hızlı tarama + kurulu tüm uygulamalar + /opt ve sistem kalıcılık noktalarının kapsamlı taraması.',
+    modeFullDesc: 'Hızlı tarama + kurulu uygulamalar + mağaza önbellekleri + /proc bellek ve /opt kapsamlı taraması.',
     manualPathLabel: 'Taranacak Klasör veya Dosya Yolu',
+    pickFolderBtn: 'Klasör Seç',
+    pickFileBtn: 'Dosya Seç',
     scanNowBtn: 'Şimdi Tara',
     quickFolders: 'Hızlı klasörler:',
     scanningSystem: 'Sistem taranıyor...',
@@ -243,8 +245,10 @@ const I18N = {
     modeManualTitle: 'Manual Folder / File Scan',
     modeManualDesc: 'Deeply scans any downloaded file, USB drive, or custom folder you choose.',
     modeFullTitle: 'Full System Scan',
-    modeFullDesc: 'Comprehensive scan combining Quick Scan, Installed Apps, and /opt.',
+    modeFullDesc: 'Comprehensive scan covering Quick Scan, Installed Apps, store caches, live /proc memory, and /opt.',
     manualPathLabel: 'Folder or File Path to Scan',
+    pickFolderBtn: 'Browse Folder',
+    pickFileBtn: 'Browse File',
     scanNowBtn: 'Scan Now',
     quickFolders: 'Quick paths:',
     scanningSystem: 'Scanning system...',
@@ -919,6 +923,19 @@ function renderAvReport(rep) {
     ? `${rep.files_scanned.toLocaleString()} dosya tarandı · ${rep.apps_checked.toLocaleString()} uygulama/süreç denetlendi · ${threats} tehdit · ${warnings} uyarı · ${durStr}`
     : `${rep.files_scanned.toLocaleString()} files scanned · ${rep.apps_checked.toLocaleString()} apps/processes checked · ${threats} threats · ${warnings} advisories · ${durStr}`;
 
+  const limitNotice = document.getElementById('av-limit-notice');
+  if (limitNotice) {
+    if (rep.file_limit_reached && rep.file_limit > 0) {
+      limitNotice.classList.remove('hidden');
+      limitNotice.textContent = tr
+        ? `⚠ Bu tarama ${rep.file_limit.toLocaleString()} dosya güvenlik sınırına ulaştı. Kalan klasörleri incelemek için Manuel Klasör Taraması ile alt klasör seçebilirsiniz.`
+        : `⚠ This scan reached its ${rep.file_limit.toLocaleString()}-file cap. Use Manual Folder Scan on specific subfolders for deeper coverage.`;
+    } else {
+      limitNotice.classList.add('hidden');
+      limitNotice.textContent = '';
+    }
+  }
+
   const detSummary = document.getElementById('av-details-summary');
   const detBody = document.getElementById('av-details-body');
   const locs = rep.scanned_locations || [];
@@ -931,9 +948,17 @@ function renderAvReport(rep) {
     const locList = locs.length > 0
       ? locs.map(l => `<div>• <code>${escapeHtml(l)}</code></div>`).join('')
       : `<div>${tr ? 'Konum kaydı yok.' : 'No locations recorded.'}</div>`;
+    const skippedInfo = rep.skipped_large_files > 0
+      ? `<div><strong>${tr ? 'Atlanan Büyük Dosya (>16 MiB):' : 'Skipped Large Files (>16 MiB):'}</strong> ${rep.skipped_large_files.toLocaleString()}</div>`
+      : '';
+    const limitInfo = rep.file_limit > 0
+      ? `<div><strong>${tr ? 'Dosya Sınırı:' : 'File Cap:'}</strong> ${rep.files_scanned.toLocaleString()} / ${rep.file_limit.toLocaleString()}${rep.file_limit_reached ? (tr ? ' (sınıra ulaşıldı)' : ' (limit reached)') : ''}</div>`
+      : '';
     detBody.innerHTML = `
       <div><strong>${tr ? 'Hedef:' : 'Target:'}</strong> ${escapeHtml(rep.target_summary)}</div>
       <div><strong>${tr ? 'Aktif Motorlar:' : 'Active Engines:'}</strong> Yerleşik İmza DB (SHA-256 / C2 IP / URLhaus) · YARA · Derin ELF/Entropi · Canlı /proc · Resmi Paket Yanlış-Alarm Kalkanı</div>
+      ${limitInfo}
+      ${skippedInfo}
       <div style="margin-top:4px;"><strong>${tr ? 'Taranan Konumlar:' : 'Scanned Locations:'}</strong></div>
       <div style="display:flex;flex-direction:column;gap:2px;max-height:160px;overflow:auto;padding-left:4px;">${locList}</div>
     `;
@@ -942,14 +967,18 @@ function renderAvReport(rep) {
   renderPlainReasons(document.getElementById('av-findings-list'), rep.findings, true);
 }
 
+const AV_CARD_MODES = new Set(['quick', 'apps', 'manual', 'full']);
+
 async function startAntivirusScan(modeOverride = null) {
   if (!invoke) return;
   const mode = modeOverride || selectedAvMode;
   lastAvScanMode = mode;
   switchView('antivirus');
-  modeCards.forEach(c => c.classList.toggle('active', c.dataset.avMode === mode));
-  selectedAvMode = mode;
-  document.getElementById('manual-path-box').classList.toggle('hidden', mode !== 'manual');
+  if (AV_CARD_MODES.has(mode)) {
+    selectedAvMode = mode;
+    modeCards.forEach(c => c.classList.toggle('active', c.dataset.avMode === mode));
+    document.getElementById('manual-path-box').classList.toggle('hidden', mode !== 'manual');
+  }
 
   const manualPath = mode === 'manual' ? document.getElementById('av-manual-input').value.trim() : null;
   const prog = document.getElementById('av-progress-card');
@@ -1020,7 +1049,7 @@ document.getElementById('av-copy-report-btn')?.addEventListener('click', async (
     `AurShield Tarama Raporu (${r.started_at})`,
     `Mod: ${r.target_summary}`,
     `Durum: ${r.cancelled ? 'DURDURULDU' : (r.threats_found > 0 ? `${r.threats_found} TEHDİT` : 'TEMİZ')}`,
-    `Taranan: ${r.files_scanned} dosya, ${r.apps_checked} uygulama/süreç (${r.duration_ms} ms)`,
+    `Taranan: ${r.files_scanned} dosya, ${r.apps_checked} uygulama/süreç (${r.duration_ms} ms)${r.file_limit_reached ? ` [Sınır: ${r.file_limit}]` : ''}`,
     `Konumlar: ${(r.scanned_locations || []).join(', ')}`,
     ...(r.findings || []).map(f => `- [${f.rule_id}] ${f.title_tr} (${f.file || '-'})`)
   ].join('\n');
@@ -1030,9 +1059,29 @@ document.getElementById('av-copy-report-btn')?.addEventListener('click', async (
   } catch {}
 });
 
+async function pickPathIntoInput(inputId, pickDir) {
+  if (!invoke) return;
+  const input = document.getElementById(inputId);
+  const current = input?.value?.trim() || null;
+  try {
+    const chosen = await invoke('pick_path_cmd', { pickDir, initialDir: current });
+    if (chosen && input) {
+      input.value = chosen;
+      input.focus();
+    }
+  } catch (err) {
+    showToast(`${err}`);
+  }
+}
+
 document.getElementById('av-start-btn').addEventListener('click', () => startAntivirusScan());
 document.getElementById('av-proc-btn')?.addEventListener('click', () => startAntivirusScan('processes'));
-document.getElementById('av-manual-run-btn').addEventListener('click', () => startAntivirusScan('manual'));
+document.getElementById('av-manual-form')?.addEventListener('submit', e => {
+  e.preventDefault();
+  startAntivirusScan('manual');
+});
+document.getElementById('av-pick-dir-btn')?.addEventListener('click', () => pickPathIntoInput('av-manual-input', true));
+document.getElementById('av-pick-file-btn')?.addEventListener('click', () => pickPathIntoInput('av-manual-input', false));
 document.getElementById('home-quick-av-btn').addEventListener('click', () => startAntivirusScan('quick'));
 document.getElementById('update-db-btn')?.addEventListener('click', async () => {
   if (!invoke) return;
@@ -1997,7 +2046,10 @@ document.getElementById('refresh-updates-btn').addEventListener('click', async (
 
 document.getElementById('refresh-vault-btn').addEventListener('click', refreshVaultAndHistory);
 
-document.getElementById('hash-check-btn').addEventListener('click', async () => {
+document.getElementById('hash-pick-file-btn')?.addEventListener('click', () => pickPathIntoInput('hash-file-input', false));
+
+document.getElementById('hash-check-form')?.addEventListener('submit', async e => {
+  e.preventDefault();
   if (!invoke) return;
   const filePath = document.getElementById('hash-file-input').value.trim();
   if (!filePath) return;
@@ -2133,11 +2185,16 @@ async function init() {
 
     if (status.home_dir) {
       const quickChips = document.getElementById('manual-quick-chips');
+      const h = status.home_dir.replace(/\/+$/, '');
+      const dlDir = (status.downloads_dir || `${h}/Downloads`).replace(/\/+$/, '');
+      const manualInput = document.getElementById('av-manual-input');
+      if (manualInput) {
+        manualInput.placeholder = `${dlDir} ${lang === 'tr' ? 'veya' : 'or'} /tmp`;
+      }
       if (quickChips) {
-        const h = status.home_dir.replace(/\/+$/, '');
         const items = [
-          { label: lang === 'tr' ? 'İndirilenler' : 'Downloads', path: `${h}/Downloads` },
-          { label: 'Applications', path: `${h}/Applications` },
+          { label: lang === 'tr' ? 'İndirilenler' : 'Downloads', path: dlDir },
+          ...(status.apps_dir ? [{ label: status.apps_dir.split('/').pop() || 'Applications', path: status.apps_dir }] : []),
           { label: 'HOME', path: h },
           { label: '/tmp', path: '/tmp' },
           { label: '/usr/local/bin', path: '/usr/local/bin' },

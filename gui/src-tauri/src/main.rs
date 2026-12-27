@@ -66,6 +66,8 @@ struct PendingUpdateDto {
 struct SystemStatusDto {
     distro: String,
     home_dir: String,
+    downloads_dir: String,
+    apps_dir: Option<String>,
     detected_helper: Option<String>,
     detected_stores: Vec<String>,
     third_party_repos: Vec<aurshield::integration::stores::ThirdPartyRepo>,
@@ -244,10 +246,40 @@ async fn list_pending_updates_cmd(helper: Option<String>) -> Result<Vec<PendingU
     .map_err(|e| format!("Güncelleme listesi alınamadı: {e}"))?
 }
 
+fn resolve_downloads_dir(home_dir: &str) -> String {
+    if let Ok(out) = Command::new("xdg-user-dir").arg("DOWNLOAD").output() {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() && Path::new(&p).is_dir() {
+                return p;
+            }
+        }
+    }
+    for candidate in ["İndirilenler", "Downloads"] {
+        let p = Path::new(home_dir).join(candidate);
+        if p.is_dir() {
+            return p.display().to_string();
+        }
+    }
+    Path::new(home_dir).join("Downloads").display().to_string()
+}
+
+fn resolve_apps_dir(home_dir: &str) -> Option<String> {
+    for candidate in ["Applications", "AppImages"] {
+        let p = Path::new(home_dir).join(candidate);
+        if p.is_dir() {
+            return Some(p.display().to_string());
+        }
+    }
+    None
+}
+
 #[tauri::command]
 fn get_system_status_cmd() -> SystemStatusDto {
     let distro = read_distro_name();
     let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home".to_string());
+    let downloads_dir = resolve_downloads_dir(&home_dir);
+    let apps_dir = resolve_apps_dir(&home_dir);
     let detected_helper = detect_aur_helper(None).ok();
     let detected_stores = aurshield::integration::stores::detect_installed_stores();
     let third_party_repos = aurshield::integration::stores::load_third_party_repos();
@@ -262,6 +294,8 @@ fn get_system_status_cmd() -> SystemStatusDto {
     SystemStatusDto {
         distro,
         home_dir,
+        downloads_dir,
+        apps_dir,
         detected_helper,
         detected_stores,
         third_party_repos,
@@ -273,6 +307,97 @@ fn get_system_status_cmd() -> SystemStatusDto {
         hook_installed,
         hook_path,
     }
+}
+
+#[tauri::command]
+async fn pick_path_cmd(
+    pick_dir: bool,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = initial_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && Path::new(s).exists())
+            .map(String::from)
+            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()));
+        let start_with_slash = if start.ends_with('/') {
+            start.clone()
+        } else {
+            format!("{start}/")
+        };
+
+        let title = if pick_dir {
+            "AurShield — Klasör Seç"
+        } else {
+            "AurShield — Dosya Seç"
+        };
+
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let prefer_kde = desktop.contains("KDE") || desktop.contains("PLASMA");
+
+        let tools: &[&str] = if prefer_kde {
+            &["kdialog", "zenity", "yad", "qarma"]
+        } else {
+            &["zenity", "kdialog", "yad", "qarma"]
+        };
+
+        for &tool in tools {
+            let mut cmd = Command::new(tool);
+            match tool {
+                "kdialog" => {
+                    if pick_dir {
+                        cmd.args(["--getexistingdirectory", &start, "--title", title]);
+                    } else {
+                        cmd.args(["--getopenfilename", &start, "--title", title]);
+                    }
+                }
+                "zenity" | "qarma" => {
+                    cmd.arg("--file-selection");
+                    if pick_dir {
+                        cmd.arg("--directory");
+                    }
+                    cmd.args([
+                        &format!("--title={title}"),
+                        &format!("--filename={start_with_slash}"),
+                    ]);
+                }
+                "yad" => {
+                    cmd.arg("--file");
+                    if pick_dir {
+                        cmd.arg("--directory");
+                    }
+                    cmd.args([
+                        &format!("--title={title}"),
+                        &format!("--filename={start_with_slash}"),
+                    ]);
+                }
+                _ => continue,
+            }
+
+            match cmd.output() {
+                Ok(out) => {
+                    if out.status.success() {
+                        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if chosen.is_empty() {
+                            return Ok(None);
+                        }
+                        return Ok(Some(chosen));
+                    }
+                    // Exit code 1 / 5 / 252 means the user cancelled the dialog
+                    return Ok(None);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("Dosya seçici açılamadı ({tool}): {e}")),
+            }
+        }
+
+        Err("Sistem dosya seçicisi (kdialog veya zenity) bulunamadı; yolu kutuya doğrudan yazabilirsiniz.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Dosya seçici hatası: {e}"))?
 }
 
 #[tauri::command]
@@ -910,6 +1035,7 @@ fn main() {
             scan_aur_diff_cmd,
             list_pending_updates_cmd,
             get_system_status_cmd,
+            pick_path_cmd,
             generate_hook_cmd,
             check_file_hash_cmd,
             launch_safe_install_cmd,

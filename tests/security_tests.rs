@@ -1574,6 +1574,57 @@ fn archive_sweep_honors_cancellation_and_fast_simd_binary_scan() {
     assert!(scan_bytes_with_yara("/usr/local/bin/big_clean", &big_elf).is_empty());
 }
 
+#[test]
+fn antivirus_scan_reports_file_limit_and_monotonic_progress() {
+    use aurshield::analyzer::system_scan::{
+        run_system_scan_with_progress_and_limit, AvScanMode,
+    };
+    use aurshield::settings::AppSettings;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    for i in 0..8 {
+        std::fs::write(tmp.path().join(format!("script_{i}.sh")), "#!/bin/sh\necho ok\n").unwrap();
+    }
+
+    let mut settings = AppSettings::default();
+    settings.clamav_enabled = false;
+    settings.notifications_enabled = false;
+
+    // 1. Hitting a 3-file cap sets file_limit_reached = true and emits monotonic progress
+    let mut pcts = Vec::new();
+    let rep_capped = run_system_scan_with_progress_and_limit(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &settings,
+        3,
+        Arc::new(AtomicBool::new(false)),
+        |p| pcts.push(p.progress_pct),
+    );
+    assert!(rep_capped.file_limit_reached, "expected file_limit_reached = true");
+    assert_eq!(rep_capped.file_limit, 3);
+    assert_eq!(rep_capped.files_scanned, 3);
+    assert!(!pcts.is_empty());
+    for pair in pcts.windows(2) {
+        assert!(
+            pair[1] >= pair[0],
+            "progress percentage must never jump backwards: {pcts:?}"
+        );
+    }
+    assert_eq!(*pcts.last().unwrap(), 100);
+
+    // 2. Generous cap scans all 8 files with file_limit_reached = false
+    let rep_full = run_system_scan_with_progress_and_limit(
+        AvScanMode::ManualPath(tmp.path().display().to_string()),
+        &settings,
+        100,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    );
+    assert!(!rep_full.file_limit_reached);
+    assert_eq!(rep_full.files_scanned, 8);
+}
+
 
 
 
