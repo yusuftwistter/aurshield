@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Status (`v0.3.0`):** AurShield is currently in active **Beta**. All automated security tests (49/49) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
+> **Beta Status (`v0.3.1`):** AurShield is currently in active **Beta**. All automated security tests (55/55) and native Arch Linux package builds pass, but edge cases or heuristic false positives may still appear across diverse Arch desktop environments and setups.
 >
 > * AurShield **never deletes or quarantines files automatically** without your explicit confirmation, and critical system paths (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) are locked.
 > * Please report bugs, false positives, or suggestions via [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues).
@@ -129,7 +129,7 @@ flowchart LR
 | Rule Family | What It Catches |
 | :--- | :--- |
 | **`AS001` – `AS016`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, reverse shells (`/dev/tcp`, `nc -e`), SSH/browser/crypto-wallet theft, `/etc/ld.so.preload` & `/etc/sudoers` tampering, raw IP URLs, network fetches inside `.install`/`package()`, `.bashrc`/`cron` persistence, SUID escalation (`chmod +s`), Trojan Source invisible/bidirectional Unicode, Discord/Telegram token-store access (`AS015`) and data exfiltration endpoints (`AS016`) |
-| **Deobfuscation Pre-Layer** | `"ht""tp://"` string splitting, `a=cu; b=rl; ${a}${b}` variable joining, `bas""h` empty-quote tricks, `${SHELL:-bash}` default expansion and embedded Base64/hex payloads are resolved and the rules run a second time on the shadow copy |
+| **Deobfuscation Pre-Layer** | `"ht""tp://"` string splitting, `a=cu; b=rl; ${a}${b}` variable joining, `bas""h` empty-quote tricks, `${SHELL:-bash}` default expansion, ANSI-C `$'\x63\x75\x72\x6c'` escapes, `printf '\x63...'` hex payload decoding, `X=$(printf 'cu'; printf 'rl')` command substitution, JS `'web' + 'hook.site'` concatenation and embedded Base64/hex payloads are resolved and the rules run a second time on the shadow copy |
 | **`AS201` – `AS206`** | Unencrypted `http://` sources, unfamiliar `-bin` hosts, missing/weak (`MD5`/`SHA1`) checksums, `SKIP` checksums on non-VCS remote downloads |
 | **`AS301` – `AS306`** | Orphaned packages, brand-new low-vote `-bin` packages, typosquatting names within 1–2 edits of popular Arch Linux/AUR packages |
 | **`AS401` – `AS402`** | Newly introduced `.install` root scriptlets, source download domain changes during updates (maintainer takeover indicator), newly injected risky commands |
@@ -161,9 +161,9 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   # On clean Arch Linux, AppImages require FUSE 2 and WebKit:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.3.0-x86_64.AppImage
-  ./AurShield-0.3.0-x86_64.AppImage
-  # (Or run without fuse2: ./AurShield-0.3.0-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.1-x86_64.AppImage
+  ./AurShield-0.3.1-x86_64.AppImage
+  # (Or run without fuse2: ./AurShield-0.3.1-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Native Arch Linux Package (`.pkg.tar.zst`):**
   ```bash
@@ -171,11 +171,11 @@ Choose your preferred format from [GitHub Releases](https://github.com/yusuftwis
   ```
 * **Prebuilt Tarball (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.3.0-x86_64-linux.tar.gz
-  cd aurshield-0.3.0-x86_64-linux
+  tar -xzf aurshield-0.3.1-x86_64-linux.tar.gz
+  cd aurshield-0.3.1-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.3.0-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
+> **Note:** For headless/server installs, download the zero-dependency `aurshield-cli-0.3.1-x86_64-linux.tar.gz` bundle or `aurshield-git-*.pkg.tar.zst`.
 
 ### Option 2: AUR Helpers (`paru` / `yay`) *(Pending AUR Registration Reopen)*
 New account registrations on [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) are temporarily paused by the Arch team; packages will be uploaded as soon as registration reopens:

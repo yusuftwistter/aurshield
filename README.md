@@ -19,7 +19,7 @@
 ---
 
 > [!WARNING]
-> **Beta Aşamasında (`v0.3.0`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (49/49) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
+> **Beta Aşamasında (`v0.3.1`):** AurShield şu an aktif **Beta** geliştirme aşamasındadır. Tüm otomatik güvenlik testleri (55/55) ve yerel Arch Linux paket derlemeleri başarıyla geçmektedir; ancak farklı Arch masaüstü ortamları ve topluluk kurulumlarında beklenmedik uç durumlar veya yanlış alarmlar görülebilir.
 >
 > * AurShield hiçbir dosyayı **sizin açık onayınız olmadan otomatik silmez veya karantinaya almaz**; sistem dizinleri (`/usr`, `/etc`, `/lib`, `/boot`, `/var/lib/pacman`) kilitlidir.
 > * Karşılaştığınız hata, yanlış alarm veya önerileri [GitHub Issues](https://github.com/yusuftwistter/aurshield/issues) üzerinden bildirebilirsiniz.
@@ -129,7 +129,7 @@ flowchart LR
 | Kural Grubu | Örnek Tehditler |
 | :--- | :--- |
 | **`AS001` – `AS016`** | `curl/wget \| bash`, `base64`/`xxd`/`eval` obfuscation, ters kabuklar (`/dev/tcp`, `nc -e`), SSH/tarayıcı/kripto cüzdan hırsızlığı, `/etc/ld.so.preload` & `/etc/sudoers` müdahalesi, ham IP indirmeleri, `.install`/`package()` içinde ağ erişimi, `.bashrc`/`cron` kalıcılığı, `chmod +s` SUID yükseltme, Trojan Source (gizli/yön değiştiren Unicode), Discord/Telegram token deposu erişimi (`AS015`) ve veri sızdırma uç noktaları (`AS016`) |
-| **Deobfuscation Ön Katmanı** | `"ht""tp://"` dize parçalama, `a=cu; b=rl; ${a}${b}` değişken birleştirme, `bas""h` boş tırnak hilesi, `${SHELL:-bash}` varsayılan genişletme ve gömülü Base64/hex blokları çözümlenip kurallar ikinci kez çalıştırılır |
+| **Deobfuscation Ön Katmanı** | `"ht""tp://"` dize parçalama, `a=cu; b=rl; ${a}${b}` değişken birleştirme, `bas""h` boş tırnak hilesi, `${SHELL:-bash}` varsayılan genişletme, ANSI-C `$'\x63\x75\x72\x6c'` kaçışları, `printf '\x63...'` hex payload çözümü, `X=$(printf 'cu'; printf 'rl')` komut ikamesi, JS `'web' + 'hook.site'` birleştirme ve gömülü Base64/hex blokları çözümlenip kurallar ikinci kez çalıştırılır |
 | **`AS201` – `AS206`** | Şifresiz `http://` kaynakları, tanınmayan `-bin` barındırıcıları, eksik/zayıf hash (`MD5`/`SHA1`), VCS (`git+`) dışı uzak dosyalarda `SKIP` checksum |
 | **`AS301` – `AS306`** | Sahipsiz (orphan) paketler, çok yeni ve düşük oylu `-bin` paketler, popüler Arch Linux/AUR paketlerine 1–2 harf benzeyen taklit adlar (*typosquatting*) |
 | **`AS401` – `AS402`** | Güncellemede yeni `.install` kancası eklenmesi, `source=()` indirme alan adının değişmesi (bakımcı devralma belirtisi), güncellemeye yeni giren riskli komutlar |
@@ -161,9 +161,9 @@ flowchart LR
   # Saf Arch Linux'ta AppImage çalıştırmak için FUSE 2 ve WebKit gerekir:
   sudo pacman -S --needed fuse2 gtk3 webkit2gtk-4.1
 
-  chmod +x AurShield-0.3.0-x86_64.AppImage
-  ./AurShield-0.3.0-x86_64.AppImage
-  # (fuse2 kurmak istemezseniz: ./AurShield-0.3.0-x86_64.AppImage --appimage-extract-and-run)
+  chmod +x AurShield-0.3.1-x86_64.AppImage
+  ./AurShield-0.3.1-x86_64.AppImage
+  # (fuse2 kurmak istemezseniz: ./AurShield-0.3.1-x86_64.AppImage --appimage-extract-and-run)
   ```
 * **Doğrudan Arch Linux Paketi (`.pkg.tar.zst`):**
   ```bash
@@ -171,11 +171,11 @@ flowchart LR
   ```
 * **Hazır Arşiv (`.tar.gz` + `install.sh`):**
   ```bash
-  tar -xzf aurshield-0.3.0-x86_64-linux.tar.gz
-  cd aurshield-0.3.0-x86_64-linux
+  tar -xzf aurshield-0.3.1-x86_64-linux.tar.gz
+  cd aurshield-0.3.1-x86_64-linux
   sudo ./install.sh --with-hook
   ```
-> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.3.0-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
+> **Not:** Sunucu veya yalnızca terminal kullanımı için sıfır bağımlılıklı `aurshield-cli-0.3.1-x86_64-linux.tar.gz` veya yalnızca `aurshield-git-*.pkg.tar.zst` paketini kurabilirsiniz.
 
 ### Yöntem 2: AUR Yardımcıları ile (`paru` / `yay`) *(AUR Kayıtları Açılınca)*
 Resmi [AUR (`aur.archlinux.org`)](https://aur.archlinux.org) yeni hesap kayıtları Arch Linux ekibi tarafından geçici olarak durdurulduğu için AUR yayını kayıtlar açılır açılmaz yapılacaktır:
