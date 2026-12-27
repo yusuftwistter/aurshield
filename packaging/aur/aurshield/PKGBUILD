@@ -20,7 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield-bin' 'aurshield-git' 'aurshield-gui-git')
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('8f54167ccd99e931b830020d5f6fc08d173f011c685da82edfc1193e226b8e39')
+sha256sums=('f6a315c33e67e3bd0c227b42e9f55e1b06564f199e6df835733a009bccc5b22f')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
