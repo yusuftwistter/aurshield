@@ -57,7 +57,7 @@ pub fn scan_local_path(path: &Path) -> Result<ScanReport, ScanError> {
 
     if path.is_file() {
         let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
+        if archive::is_supported_archive_name(fname) {
             let (entries, findings) = archive::analyze_package_archive(path)?;
             return Ok(ScanReport::from_findings(
                 path.display().to_string(),

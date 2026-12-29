@@ -26,13 +26,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::DownloadAndExecute,
                 points: 60,
                 pattern: Regex::new(
-                    r"(?i)(curl|wget|fetch)\b[^\n|;]*(\|\s*(sudo\s+)?(ba|z|da|k|a)?sh\b|\|\s*python[23]?\b|\|\s*perl\b)|(ba|z|da)?sh\s+<\(\s*(curl|wget)\b|source\s+<\(\s*(curl|wget)\b",
+                    r"(?i)(curl|wget|fetch)\b[^\n|;]*(\|\s*(sudo\s+)?(ba|z|da|k|a)?sh\b|\|\s*python[23]?\b|\|\s*perl\b|\|\s*ruby\b|\|\s*php\b)|(ba|z|da)?sh\s+<\(\s*(curl|wget)\b|source\s+<\(\s*(curl|wget)\b|(curl|wget)\b[^\n]*(-o|-O|--output)\s*[^\n]*(/tmp/|/dev/shm/|/var/tmp/)[^\n]*(&&|;)\s*(chmod\s+\+x|sh\b|bash\b|\.|/)",
                 )
                 .unwrap(),
                 title_tr: "İnternetten indirilen kod doğrudan çalıştırılıyor (curl/wget | sh)",
-                title_en: "Remote payload downloaded and piped directly to shell",
-                explanation_tr: "Bu komut uzak bir sunucudan indirdiği içeriği bütünlük doğrulaması yapmadan doğrudan kabukta çalıştırıyor. AUR paketlerinde en yaygın zararlı yazılım tekniğidir.",
-                explanation_en: "Downloads remote content and executes it directly without integrity verification. This is one of the most common AUR malware patterns.",
+                title_en: "Remote payload downloaded and executed directly",
+                explanation_tr: "Bu komut uzak bir sunucudan indirdiği içeriği bütünlük doğrulaması yapmadan doğrudan çalıştırıyor. Linux zararlı yazılımlarında ve kötü amaçlı AUR paketlerinde en yaygın tekniktir.",
+                explanation_en: "Downloads remote content and executes it directly without integrity verification. This is one of the most common Linux malware and AUR dropper patterns.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -41,13 +41,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Obfuscation,
                 points: 55,
                 pattern: Regex::new(
-                    r"(?i)(base64\s+(-d|--decode)[^\n]*(\|\s*(ba|z|da)?sh\b|\|\s*eval\b|\|\s*python)|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p[^\n]*\|\s*(ba|z)?sh|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests)|(ba|z|da|k|a)?sh\s+-c\s+[\x22']?\$\([^\n]*(base64|b64decode|xxd|curl|wget))",
+                    r"(?i)(base64\s+(-[dD]|--decode)[^\n]*(\|\s*(ba|z|da)?sh\b|\|\s*eval\b|\|\s*python)|openssl\s+(enc\s+)?-base64\s+-d[^\n]*\|\s*(ba|z|da)?sh\b|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p[^\n]*\|\s*(ba|z)?sh|\|\s*rev\s*\|\s*(ba|z|da)?sh\b|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests|zlib|marshal|fromhex)|(ba|z|da|k|a)?sh\s+-c\s+[\x22']?\$\([^\n]*(base64|b64decode|xxd|curl|wget|rev\b)|/\?{2,4}/\?{2,4}/(curl|wget|sh|bash|nc|python)|powershell[^\n]*\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,})",
                 )
                 .unwrap(),
                 title_tr: "Gizlenmiş (obfuscated) kod çözülüp çalıştırılıyor",
                 title_en: "Obfuscated payload decoded and executed",
-                explanation_tr: "Base64/hex kodlama veya dinamik eval ile komut gizleniyor. Meşru Arch Linux paketlerinde kurulum betikleri şeffaf olmalıdır; bu davranış ciddi zararlı yazılım belirtisidir.",
-                explanation_en: "Code is hidden using base64/hex decoding or dynamic eval execution. Legitimate Arch Linux packages keep build scripts transparent.",
+                explanation_tr: "Base64/hex/ters çevirme kodlama veya dinamik eval ile komut gizleniyor. Meşru Arch Linux paketlerinde ve betiklerde kod şeffaf olmalıdır; bu davranış ciddi zararlı yazılım belirtisidir.",
+                explanation_en: "Code is hidden using base64/hex/reverse decoding or dynamic eval execution. Legitimate scripts stay transparent.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -56,7 +56,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::ReverseShell,
                 points: 65,
                 pattern: Regex::new(
-                    r"(?i)(/dev/tcp/[0-9a-zA-Z._-]+/\d+|bash\s+-i\s+>&|\b(nc|ncat|netcat)\b[^\n]*(\s-e\s|\s-c\s)|socat\b[^\n]*exec:|mkfifo\s+/tmp/[^\n]*\b(nc|netcat)\b)",
+                    r"(?i)(/dev/(tcp|udp)/[0-9a-zA-Z._-]+/\d+|bash\s+-i\s+>&|\b(nc|ncat|netcat|busybox\s+nc)\b[^\n]*(\s-e\s|\s-c\s)|socat\b[^\n]*exec:|mkfifo\s+\S+[^\n]*\b(nc|ncat|netcat|telnet|sh|bash)\b|openssl\s+s_client[^\n]*-connect[^\n]*\|\s*(/bin/)?(ba|da|z)?sh\b|telnet\s+\S+\s+\d+\s*\|\s*(/bin/)?(ba|da|z)?sh\b)",
                 )
                 .unwrap(),
                 title_tr: "Ters kabuk (Reverse Shell) bağlantısı tespit edildi",
@@ -71,13 +71,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::CredentialTheft,
                 points: 60,
                 pattern: Regex::new(
-                    r"(?i)((~|\$HOME|\$\{HOME\}|/home/\*)/(\.ssh\b|\.gnupg\b|\.aws/credentials|\.kube/config|\.electrum\b|\.bitcoin\b|\.solana\b|\.config/(google-chrome|chromium|BraveSoftware|mozilla/firefox|Exodus|atomic|solana))|/etc/shadow\b|\b(Login Data|key4\.db|logins\.json)\b)",
+                    r"(?i)((~|\$HOME|\$\{HOME\}|/home/\*|homedir\(\)|Path\.home\(\)|expanduser)/?['\x22,\s/\\]*(\.ssh\b|\.gnupg\b|\.aws/credentials|\.kube/config|\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.electrum\b|\.bitcoin\b|\.solana\b|\.config/(google-chrome|chromium|BraveSoftware|mozilla/firefox|Exodus|atomic|solana))|/etc/shadow\b|\b(Login Data|key4\.db|logins\.json|cookies\.sqlite)\b|['\x22]\.ssh/(id_rsa|id_ed25519|id_ecdsa)['\x22])",
                 )
                 .unwrap(),
                 title_tr: "Hassas kullanıcı verilerine (SSH/tarayıcı/cüzdan) erişim",
                 title_en: "Access to sensitive user credentials, SSH keys, or wallets",
-                explanation_tr: "Paket betiği kullanıcının SSH anahtarlarına, tarayıcı şifre veritabanlarına, kripto cüzdanlarına veya /etc/shadow dosyasına erişmeye çalışıyor. Bilgi hırsızı (infostealer) belirtisidir.",
-                explanation_en: "Script references SSH keys, browser credential stores, crypto wallets, or /etc/shadow. Strong indicator of an infostealer.",
+                explanation_tr: "Betik kullanıcının SSH anahtarlarına, tarayıcı şifre/çerez veritabanlarına, bulut kimlik bilgilerine, kripto cüzdanlarına veya /etc/shadow dosyasına erişmeye çalışıyor. Bilgi hırsızı (infostealer) belirtisidir.",
+                explanation_en: "Script references SSH keys, browser credential stores, cloud credentials, crypto wallets, or /etc/shadow. Strong indicator of an infostealer.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -131,13 +131,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Persistence,
                 points: 30,
                 pattern: Regex::new(
-                    r"(?i)(>>?\s*(~|\$HOME|\$\{HOME\})/(\.bashrc|\.zshrc|\.profile|\.bash_profile|\.config/autostart)|>>?\s*/etc/(crontab|cron\.d/|profile\b)|(?:^|[|;&(\s])crontab\s+-(?:\s|$|[;|&)])|\|\s*crontab\b)",
+                    r"(?i)(>>?\s*(~|\$HOME|\$\{HOME\})/(\.bashrc|\.zshrc|\.profile|\.bash_profile|\.zprofile|\.zshenv|\.xinitrc|\.xprofile|\.config/autostart|\.config/fish/config\.fish|\.ssh/authorized_keys)|>>?\s*/etc/(crontab|cron\.d/|profile(\.d/)?|rc\.local|systemd/system/|udev/rules\.d/|pam\.d/)|(?:^|[|;&(\s])crontab\s+-(?:\s|$|[;|&)])|\|\s*crontab\b)",
                 )
                 .unwrap(),
                 title_tr: "Kalıcılık (Persistence) mekanizması tespit edildi",
-                title_en: "Persistence mechanism modifying shell rc or cron",
-                explanation_tr: "Kullanıcının kabuk başlangıç dosyalarına (.bashrc/.zshrc) veya cron görevlerine otomatik kayıt ekleniyor. Zararlı yazılımlar sistem yeniden açıldığında çalışmak için bu yöntemi kullanır.",
-                explanation_en: "Appends commands to user shell startup files or cron jobs, a common persistence technique.",
+                title_en: "Persistence mechanism modifying shell rc, systemd, SSH, or cron",
+                explanation_tr: "Kullanıcının kabuk başlangıç dosyalarına, otomatik başlatma servislerine, SSH anahtarlarına veya cron görevlerine kalıcı kayıt ekleniyor. Zararlı yazılımlar sistem yeniden açıldığında çalışmak için bu yöntemi kullanır.",
+                explanation_en: "Appends commands to user shell startup files, autostart/systemd, authorized_keys, or cron jobs, a common persistence technique.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -161,13 +161,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::DestructiveCommand,
                 points: 20,
                 pattern: Regex::new(
-                    r"(?i)(\bchmod\s+(-R\s+)?777\b|\brm\s+(-[rfRF]+\s+)+/(\s|$|\*))",
+                    r"(?i)(\bchmod\s+(-R\s+)?777\b|\brm\s+(-[rfRF]+\s+)+(/(\s|$|\*)|~/?(\s|$|\*)|\$HOME/?(\s|$|\*)|\$\{HOME\}/?(\s|$|\*))|\bdd\s+[^\n]*if=/dev/(zero|urandom)\s+[^\n]*of=/dev/(sd[a-z]|nvme\d|vd[a-z]|hd[a-z])|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;)",
                 )
                 .unwrap(),
-                title_tr: "Aşırı geniş yetki (chmod 777) veya tehlikeli silme komutu",
-                title_en: "Overly permissive chmod 777 or dangerous root deletion",
-                explanation_tr: "chmod 777 tüm yerel kullanıcılara yazma/çalıştırma izni açar; köke yönelik rm -rf komutları ise sistemi tahrip edebilir.",
-                explanation_en: "World-writable permissions (777) or root-targeting recursive deletion pose severe security and stability risks.",
+                title_tr: "Aşırı geniş yetki (chmod 777) veya yıkıcı sistem/disk komutu",
+                title_en: "Overly permissive chmod 777 or destructive wipe/fork-bomb command",
+                explanation_tr: "chmod 777 tüm yerel kullanıcılara yazma/çalıştırma izni açar; köke/ev dizinine yönelik rm -rf, disk sıfırlayan dd veya fork-bomb komutları sistemi tahrip edebilir.",
+                explanation_en: "World-writable permissions (777), root/home deletion, raw disk wiping, or fork bombs pose severe security and stability risks.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -176,13 +176,13 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Persistence,
                 points: 30,
                 pattern: Regex::new(
-                    r"(?i)(ufw\s+disable|systemctl\s+(stop|disable|mask)\s+(firewalld|ufw|apparmor|clamav|nftables|iptables))",
+                    r"(?i)(ufw\s+disable|systemctl\s+(stop|disable|mask)\s+(firewalld|ufw|apparmor|clamav|nftables|iptables|aurshield-watch|aurshield-autoscan))",
                 )
                 .unwrap(),
                 title_tr: "Güvenlik duvarı veya güvenlik servisi devre dışı bırakılıyor",
                 title_en: "Firewall or security service being disabled",
-                explanation_tr: "Betik sistemdeki güvenlik duvarını veya güvenlik servislerini durdurmaya/devre dışı bırakmaya çalışıyor.",
-                explanation_en: "Script attempts to stop or disable host firewall or security services.",
+                explanation_tr: "Betik sistemdeki güvenlik duvarını, AurShield'i veya güvenlik servislerini durdurmaya/devre dışı bırakmaya çalışıyor.",
+                explanation_en: "Script attempts to stop or disable host firewall, AurShield, or security services.",
                 only_in_install_or_package: false,
             },
             LineRule {
@@ -191,7 +191,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Obfuscation,
                 points: 50,
                 pattern: Regex::new(
-                    r"(?i)(stratum\+tcp://|xmrig\b|coinhive\b|cryptonight\b)",
+                    r"(?i)(stratum\+(tcp|ssl)://|xmrig\b|coinhive\b|cryptonight\b|kdevtmpfsi\b|cpuminer\b|lolminer\b|nbminer\b|gminer\b)",
                 )
                 .unwrap(),
                 title_tr: "Kripto madenciliği (Cryptojacking) izi bulundu",
@@ -228,6 +228,36 @@ fn compiled_rules() -> &'static [LineRule] {
                 title_en: "Suspicious data exfiltration endpoint",
                 explanation_tr: "Kod, çalınan verileri dışarı aktarmak için sık kullanılan webhook / anlık dosya paylaşımı / tünel servislerinden birine bağlanıyor. Meşru bir paket betiğinde beklenmeyen bir hedeftir.",
                 explanation_en: "Code references a webhook, paste, tunnel or request-bin host commonly used to exfiltrate stolen data; unexpected in legitimate package scripts.",
+                only_in_install_or_package: false,
+            },
+            LineRule {
+                id: "AS018",
+                severity: Severity::Critical,
+                category: Category::ReverseShell,
+                points: 60,
+                pattern: Regex::new(
+                    r"(?i)(\beval\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)\b|\b(system|shell_exec|passthru|exec)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)\b|\beval\s*\(\s*base64_decode\s*\(|\bTCPSocket\.open\b[^\n]*(exec|popen|/bin/sh)|\bIO::Socket::INET\b[^\n]*(/bin/sh|STDIN)|\bpty\.spawn\s*\(\s*[\x22'\[]*/bin/(ba|da|z)?sh)",
+                )
+                .unwrap(),
+                title_tr: "Betik dili arka kapısı / web kabuğu (Webshell / Reverse Shell)",
+                title_en: "Scripting language backdoor, webshell, or reverse shell",
+                explanation_tr: "PHP, Python, Perl veya Ruby ile yazılmış uzaktan kod çalıştıran arka kapı / ters kabuk kalıbı tespit edildi.",
+                explanation_en: "Detected a PHP/Python/Perl/Ruby remote command execution webshell or reverse shell pattern.",
+                only_in_install_or_package: false,
+            },
+            LineRule {
+                id: "AS019",
+                severity: Severity::High,
+                category: Category::CredentialTheft,
+                points: 45,
+                pattern: Regex::new(
+                    r"(?i)(/dev/input/event\d*|\bpynput\.keyboard\b|\bevdev\.InputDevice\b|\bXRecordEnableContext\b|\bxinput\s+test\b)",
+                )
+                .unwrap(),
+                title_tr: "Tuş kaydedici (Keylogger) / giriş aygıtı dinleme belirtisi",
+                title_en: "Keylogger / raw keyboard input monitoring indicator",
+                explanation_tr: "Kod doğrudan Linux klavye/giriş olaylarını (/dev/input/event, pynput, XRecord, xinput test) dinlemeye çalışıyor; parola çalan keylogger belirtisi olabilir.",
+                explanation_en: "Code attempts to capture raw Linux keyboard input events, a common keylogger technique.",
                 only_in_install_or_package: false,
             },
         ]
@@ -370,9 +400,176 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
     }
 
     // 2. Deobfuscation shadow pass: resolve simple shell obfuscation tricks and re-scan
-    scan_deobfuscated_content(filename, content, is_install_hook, &mut findings);
+    let normalized = deobfuscate_script(content);
+    scan_deobfuscated_content(filename, content, &normalized, is_install_hook, &mut findings);
+
+    // 3. Multi-line behavioral correlation across raw + deobfuscated script lines
+    scan_multiline_behaviors(filename, &normalized, &mut findings);
 
     findings
+}
+
+fn multiline_tmp_download_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(curl|wget)\b[^\n]*(\s-[oO]\s*|\s--output[=\s]+)(['\x22]?(/tmp/|/var/tmp/|/dev/shm/)[^\s'\x22;|&]+)")
+            .unwrap()
+    })
+}
+
+fn multiline_py_exec_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(exec|eval)\s*\(").unwrap())
+}
+
+fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec<Finding>) {
+    // Strip pure comment lines so documentation/comments never trigger multi-line behavioral rules
+    let active_text: String = normalized
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("//"))
+        .map(strip_inline_comment)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if active_text.is_empty() {
+        return;
+    }
+    let lower = active_text.to_ascii_lowercase();
+    let has_rule = |id: &str, list: &[Finding]| list.iter().any(|f| f.rule_id == id);
+
+    // AS017: Two-step download into /tmp|/var/tmp|/dev/shm followed by chmod +x / execution
+    if !has_rule("AS001", findings) && !has_rule("AS017", findings) {
+        if let Some(cap) = multiline_tmp_download_re().captures(&active_text) {
+            let dropped = cap
+                .get(3)
+                .map(|m| m.as_str().trim_matches(|c| c == '\'' || c == '"'))
+                .unwrap_or("");
+            let executes_drop = (!dropped.is_empty()
+                && (active_text.contains(&format!("chmod +x {dropped}"))
+                    || active_text.contains(&format!("chmod 755 {dropped}"))
+                    || active_text.contains(&format!("chmod 700 {dropped}"))
+                    || active_text.contains(&format!("sh {dropped}"))
+                    || active_text.contains(&format!("bash {dropped}"))
+                    || active_text.contains(&format!("python {dropped}"))
+                    || active_text.contains(&format!("python3 {dropped}"))
+                    || active_text.lines().any(|l| {
+                        let t = l.trim();
+                        t == dropped || t.starts_with(&format!("{dropped} ")) || t.starts_with(&format!("nohup {dropped}"))
+                    })))
+                || (lower.contains("chmod +x /tmp/")
+                    || lower.contains("chmod +x /dev/shm/")
+                    || lower.contains("chmod +x /var/tmp/"));
+            if executes_drop {
+                findings.push(Finding {
+                    rule_id: "AS017".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::DownloadAndExecute,
+                    title_tr: "İki aşamalı zararlı indirici (Temp dizinine indirip çalıştırma)"
+                        .to_string(),
+                    title_en: "Two-stage dropper (download to temp directory and execute)"
+                        .to_string(),
+                    explanation_tr: "Betik internetten geçici bir klasöre (/tmp, /var/tmp veya /dev/shm) dosya indirip ardından çalıştırılabilir yetkisi vererek başlatıyor. Klasik Linux dropper davranışıdır."
+                        .to_string(),
+                    explanation_en: "Script downloads a file into /tmp, /var/tmp, or /dev/shm and then makes it executable or runs it — a classic two-stage Linux dropper pattern."
+                        .to_string(),
+                    file: Some(filename.to_string()),
+                    line: None,
+                    snippet: Some(truncate_snippet(cap.get(0).map(|m| m.as_str()).unwrap_or(dropped))),
+                    points: 55,
+                });
+            }
+        }
+    }
+
+    // AS018 (multi-line): Python reverse shell, Python obfuscated/remote exec, or Node.js obfuscated child_process RCE
+    if !has_rule("AS018", findings) {
+        let py_revshell = lower.contains("socket.socket")
+            && (lower.contains("os.dup2")
+                || (lower.contains("subprocess.")
+                    && (lower.contains("/bin/sh") || lower.contains("/bin/bash"))));
+        let py_obf_exec = multiline_py_exec_re().is_match(&active_text)
+            && ((lower.contains("b64decode")
+                && (lower.contains("zlib.decompress")
+                    || lower.contains("marshal.loads")
+                    || lower.contains("compile(")))
+                || ((lower.contains("urllib.request") || lower.contains("requests.get"))
+                    && (lower.contains("exec(") || lower.contains("eval("))));
+        let node_obf_rce = lower.contains("child_process")
+            && (lower.contains("execsync(") || lower.contains("exec(") || lower.contains("spawn("))
+            && (lower.contains("from('")
+                || lower.contains("from(\"")
+                || lower.contains("atob(")
+                || lower.contains("eval("))
+            && (lower.contains("base64") || lower.contains("eval(") || lower.contains("atob("));
+
+        if py_revshell || py_obf_exec || node_obf_rce {
+            let detail = if py_revshell {
+                "Python socket + shell reverse shell"
+            } else if py_obf_exec {
+                "Python obfuscated/remote exec loader"
+            } else {
+                "Node.js obfuscated child_process execution"
+            };
+            findings.push(Finding {
+                rule_id: "AS018".to_string(),
+                severity: Severity::Critical,
+                category: if py_revshell {
+                    Category::ReverseShell
+                } else {
+                    Category::Obfuscation
+                },
+                title_tr: format!("Çok satırlı betik zararlısı / arka kapı ({detail})"),
+                title_en: format!("Multi-line scripting malware / backdoor ({detail})"),
+                explanation_tr: "Dosya birden fazla satıra yayılmış ters kabuk, uzaktan indirilip bellekte çalıştırılan Python kodu veya gizlenmiş Node.js komut çalıştırma kalıbı içeriyor."
+                    .to_string(),
+                explanation_en: "File contains a multi-line reverse shell, remote/decoded Python exec loader, or obfuscated Node.js child_process execution chain."
+                    .to_string(),
+                file: Some(filename.to_string()),
+                line: None,
+                snippet: Some(detail.to_string()),
+                points: 60,
+            });
+        }
+    }
+
+    // AS020: Ransomware mass file encryption behavior
+    if !has_rule("AS020", findings) {
+        let has_cipher = lower.contains("fernet")
+            || lower.contains("aes.new")
+            || lower.contains("crypto.cipher")
+            || lower.contains("openssl enc");
+        let has_encrypt = lower.contains(".encrypt(")
+            || lower.contains("-aes-256-cbc")
+            || lower.contains("-aes-128-cbc");
+        let has_walk_and_ext = (lower.contains("os.walk")
+            || lower.contains("readdirsync")
+            || lower.contains("find /home")
+            || lower.contains("find ~")
+            || lower.contains("find $home"))
+            && (lower.contains(".encrypted")
+                || lower.contains(".locked")
+                || lower.contains(".enc")
+                || lower.contains("ransom")
+                || lower.contains("decrypt"));
+        if has_cipher && has_encrypt && has_walk_and_ext {
+            findings.push(Finding {
+                rule_id: "AS020".to_string(),
+                severity: Severity::Critical,
+                category: Category::DestructiveCommand,
+                title_tr: "Fidye yazılımı (Ransomware) toplu dosya şifreleme davranışı"
+                    .to_string(),
+                title_en: "Ransomware mass file encryption behavior detected".to_string(),
+                explanation_tr: "Betik kullanıcı dizinlerini dolaşarak dosyaları toplu biçimde şifreleyip uzantılarını (.encrypted/.locked/.enc) değiştirmeye çalışıyor."
+                    .to_string(),
+                explanation_en: "Script traverses user directories to encrypt files in bulk and append ransomware extensions."
+                    .to_string(),
+                file: Some(filename.to_string()),
+                line: None,
+                snippet: Some("Directory walk + bulk file encryption".to_string()),
+                points: 70,
+            });
+        }
+    }
 }
 
 fn update_pkgbuild_context(
@@ -411,10 +608,10 @@ fn update_pkgbuild_context(
 fn scan_deobfuscated_content(
     filename: &str,
     content: &str,
+    normalized: &str,
     is_install_hook: bool,
     findings: &mut Vec<Finding>,
 ) {
-    let normalized = deobfuscate_script(content);
     if normalized == content {
         return;
     }

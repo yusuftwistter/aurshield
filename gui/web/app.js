@@ -13,6 +13,7 @@ let currentSettings = {
   auto_scan_on_install: true,
   auto_scan_background: false,
   auto_scan_interval_hours: 24,
+  realtime_watch_enabled: false,
   start_in_tray_on_boot: true,
   minimize_to_tray_on_close: true,
   auto_check_app_updates: true,
@@ -173,6 +174,8 @@ const I18N = {
     setTrayAutostartDesc: 'Oturum açıldığında AurShield pencere açmadan sağ alttaki sistem tepsisinde otomatik olarak başlar.',
     setMinimizeTray: 'Pencere Kapatılınca Arka Planda Çalışmaya Devam Et',
     setMinimizeTrayDesc: 'Pencereyi kapattığınızda (X) uygulama kapanmaz, sistem tepsisinde gizli olarak çalışmaya devam eder.',
+    setRealtimeWatch: 'Gerçek Zamanlı Dosya Koruması (Anlık inotify Kalkanı)',
+    setRealtimeWatchDesc: 'İndirilenler, Masaüstü, başlangıç klasörleri ve /tmp, /dev/shm içine yeni düşen her dosyayı anında tarar ve tehdit bulduğunda bildirir.',
     setAutoBg: 'Otomatik Arka Plan Virüs Taraması',
     setAutoBgDesc: 'Bilgisayarınız açıldığında ve seçtiğiniz aralıklarla sisteminizi (systemd zamanlayıcı ile) otomatik tarar.',
     setInterval: 'Otomatik Tarama Sıklığı',
@@ -195,7 +198,7 @@ const I18N = {
     setTypo: 'Sahte / Taklit Uygulama Koruması',
     setTypoDesc: 'Popüler programların adını taklit eden zararlı paketleri tespit edip uyarır.',
     setYara: 'YARA Zararlı İmza Motoru',
-    setYaraDesc: '14 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.',
+    setYaraDesc: '24 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.',
     setAutoUpdateDb: 'Otomatik Güvenli İmza Güncellemesi (Günde 1 Kez)',
     setAutoUpdateDbDesc: 'Yalnızca doğrulanmış SHA-256 / C2 IP / URLhaus imzalarını ve seçilmiş AurShield YARA kurallarını atomik (bozulmaz) biçimde arka planda yeniler.',
     setFpShield: 'Resmi Paket Yanlış-Alarm Kalkanı (Arch & Dağıtım Depoları)',
@@ -370,6 +373,8 @@ const I18N = {
     setTrayAutostartDesc: 'Automatically launches AurShield silently in the system tray whenever you sign in.',
     setMinimizeTray: 'Keep Running in System Tray on Close',
     setMinimizeTrayDesc: 'Clicking the window close button (X) hides AurShield to the system tray instead of exiting.',
+    setRealtimeWatch: 'Real-Time File Protection (Instant inotify Shield)',
+    setRealtimeWatchDesc: 'Instantly scans every file dropped into Downloads, Desktop, autostart folders, /tmp, and /dev/shm.',
     setAutoBg: 'Automatic Background Virus Scan',
     setAutoBgDesc: 'Automatically scans your system on boot and at your chosen interval via systemd user timer.',
     setInterval: 'Auto-Scan Frequency',
@@ -392,7 +397,7 @@ const I18N = {
     setTypo: 'Fake / Lookalike App Protection',
     setTypoDesc: 'Warns you when a package mimics the name of a popular app.',
     setYara: 'YARA Signature Engine',
-    setYaraDesc: 'Scans 14 built-in Linux malware rules + custom (~/.config/aurshield/rules/*.yar) rules.',
+    setYaraDesc: 'Scans 24 built-in Linux malware rules + custom (~/.config/aurshield/rules/*.yar) rules.',
     setAutoUpdateDb: 'Safe Automatic Signature Updates (Daily)',
     setAutoUpdateDbDesc: 'Silently updates verified SHA-256 / C2 IP / URLhaus feeds and curated AurShield YARA rules atomically in the background.',
     setFpShield: 'Official Package False-Positive Shield (Arch & Distro Repos)',
@@ -987,7 +992,7 @@ function renderAvReport(rep) {
       ? locs.map(l => `<div>• <code>${escapeHtml(l)}</code></div>`).join('')
       : `<div>${tr ? 'Konum kaydı yok.' : 'No locations recorded.'}</div>`;
     const skippedInfo = rep.skipped_large_files > 0
-      ? `<div><strong>${tr ? 'Atlanan Büyük Dosya (>16 MiB):' : 'Skipped Large Files (>16 MiB):'}</strong> ${rep.skipped_large_files.toLocaleString()}</div>`
+      ? `<div><strong>${tr ? 'İçerik Taraması Atlanan Büyük Dosya (>64 MiB, SHA-256 tarandı):' : 'Deep-Content Skipped Large Files (>64 MiB, SHA-256 checked):'}</strong> ${rep.skipped_large_files.toLocaleString()}</div>`
       : '';
     const limitInfo = rep.file_limit > 0
       ? `<div><strong>${tr ? 'Dosya Sınırı:' : 'File Cap:'}</strong> ${rep.files_scanned.toLocaleString()} / ${rep.file_limit.toLocaleString()}${rep.file_limit_reached ? (tr ? ' (sınıra ulaşıldı)' : ' (limit reached)') : ''}</div>`
@@ -1704,6 +1709,8 @@ function syncSettingsForm(s) {
   if (trayBootEl) trayBootEl.checked = currentSettings.start_in_tray_on_boot !== false;
   const minTrayEl = document.getElementById('opt-minimize-tray');
   if (minTrayEl) minTrayEl.checked = currentSettings.minimize_to_tray_on_close !== false;
+  const rtWatchEl = document.getElementById('opt-realtime-watch');
+  if (rtWatchEl) rtWatchEl.checked = Boolean(currentSettings.realtime_watch_enabled);
   document.getElementById('opt-auto-bg').checked = Boolean(currentSettings.auto_scan_background);
   document.getElementById('opt-interval').value = String(currentSettings.auto_scan_interval_hours || 24);
   const autoUpdEl = document.getElementById('opt-auto-update-db');
@@ -1744,6 +1751,7 @@ async function persistCurrentSettings(showMessage = true) {
     auto_check_app_updates: document.getElementById('opt-auto-app-update')?.checked ?? true,
     start_in_tray_on_boot: document.getElementById('opt-tray-autostart')?.checked ?? true,
     minimize_to_tray_on_close: document.getElementById('opt-minimize-tray')?.checked ?? true,
+    realtime_watch_enabled: document.getElementById('opt-realtime-watch')?.checked ?? false,
     auto_scan_background: document.getElementById('opt-auto-bg').checked,
     auto_scan_interval_hours: Number(document.getElementById('opt-interval').value),
     auto_update_signatures: document.getElementById('opt-auto-update-db')?.checked ?? true,
@@ -2356,6 +2364,11 @@ async function init() {
       if (status.clamav_status?.database_ready) {
         engineBadges.push(`<span class="badge badge-safe">✓ ClamAV 8M+</span>`);
       }
+      if (status.watch_status?.active) {
+        engineBadges.push(`<span class="badge badge-safe">✓ ${lang === 'tr' ? 'Gerçek Zamanlı Koruma' : 'Real-Time Watch'}</span>`);
+      } else if (status.watch_status?.service_installed) {
+        engineBadges.push(`<span class="badge badge-info">${lang === 'tr' ? 'Gerçek Zamanlı (Kurulu)' : 'Real-Time (Installed)'}</span>`);
+      }
       if (status.sandbox_backend || status.bwrap_available) {
         const sbLabel = status.bwrap_available
           ? '✓ Sandbox (bwrap)'
@@ -2363,6 +2376,21 @@ async function init() {
         engineBadges.push(`<span class="badge badge-safe">${sbLabel}</span>`);
       }
       chipBox.innerHTML = [...storeBadges, ...repoBadges, ...engineBadges].join('');
+    }
+    const watchDesc = document.getElementById('watch-status-desc');
+    if (watchDesc && status.watch_status) {
+      const ws = status.watch_status;
+      const rtToggle = document.getElementById('opt-realtime-watch');
+      if (rtToggle && ws.enabled && !rtToggle.checked) {
+        rtToggle.checked = true;
+        currentSettings.realtime_watch_enabled = true;
+      }
+      const pathPreview = (ws.paths || []).slice(0, 4).join(', ');
+      watchDesc.textContent = ws.active
+        ? (lang === 'tr'
+          ? `Aktif (inotify): ${pathPreview}${(ws.paths || []).length > 4 ? ' …' : ''} anlık izleniyor.`
+          : `Active (inotify): watching ${pathPreview}${(ws.paths || []).length > 4 ? ' …' : ''}.`)
+        : `${t('setRealtimeWatchDesc')} (${ws.message})`;
     }
     const clamDesc = document.getElementById('clamav-status-desc');
     if (clamDesc && status.sig_db_status) {
@@ -2423,6 +2451,19 @@ window.__TAURI__?.event?.listen?.('sig-db-updated', () => {
 
 window.__TAURI__?.event?.listen?.('app-update-checked', (ev) => {
   if (ev?.payload) renderAppUpdateInfo(ev.payload, true);
+});
+
+window.__TAURI__?.event?.listen?.('tray-start-quick-scan', () => {
+  startAntivirusScan('quick');
+});
+
+window.__TAURI__?.event?.listen?.('pause-status-changed', (ev) => {
+  if (ev?.payload) {
+    pauseStatus = ev.payload;
+    renderPauseStatus();
+  } else {
+    refreshPauseStatus();
+  }
 });
 
 window.__TAURI__?.event?.listen?.('av-scan-progress', (ev) => {

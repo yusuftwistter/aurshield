@@ -1,4 +1,4 @@
-use crate::analyzer::archive::analyze_package_archive_for_sweep;
+use crate::analyzer::archive::{analyze_package_archive_for_sweep, is_supported_archive_name};
 use crate::analyzer::quarantine::{append_history, ScanHistoryEntry};
 use crate::analyzer::reputation::analyze_reputation;
 use crate::analyzer::rules::{scan_script_content, truncate_snippet};
@@ -98,11 +98,18 @@ pub struct SystemScanReport {
 }
 
 /// Lightweight single-file scan used by the realtime inotify watcher: reuses the exact same
-/// scanning pipeline as `av path`/quick scans but does not write scan history or spawn ClamAV.
+/// scanning pipeline as `av path`/quick scans, plus fast resident `clamdscan` when clamd is running.
 pub fn scan_file_for_watch(path: &Path, settings: &AppSettings) -> Vec<Finding> {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut state = ScanState::new(settings.clone(), usize::MAX, cancel, |_| {});
     scan_single_file(&mut state, path);
+    if settings.clamav_enabled && path.is_file() && !state.is_excluded(path) {
+        state
+            .findings
+            .extend(crate::analyzer::clamav::scan_path_with_clamav_opts(
+                path, false,
+            ));
+    }
     state.findings
 }
 
@@ -325,6 +332,34 @@ pub fn is_aurshield_self_path(path: &Path) -> bool {
         let lower = fname.to_ascii_lowercase();
         if lower.starts_with("aurshield-") && lower.ends_with(".appimage") {
             return true;
+        }
+        // Safely exempt the exact running executable and its sibling CLI/GUI binary (e.g. ~/.local/bin)
+        if matches!(fname, "aurshield" | "aurshield-gui") {
+            static OWN_BINS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+            let bins = OWN_BINS.get_or_init(|| {
+                let mut v = Vec::new();
+                if let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) {
+                    if let Some(dir) = exe.parent() {
+                        for name in ["aurshield", "aurshield-gui"] {
+                            let cand = dir.join(name);
+                            if let Ok(canon) = fs::canonicalize(&cand) {
+                                v.push(canon);
+                            }
+                        }
+                    }
+                    if !v.contains(&exe) {
+                        v.push(exe);
+                    }
+                }
+                v
+            });
+            if !bins.is_empty() {
+                if let Ok(canon) = fs::canonicalize(path) {
+                    if bins.contains(&canon) {
+                        return true;
+                    }
+                }
+            }
         }
     }
     false
@@ -601,12 +636,28 @@ fn run_live_process_audit(state: &mut ScanState) {
     state.emit_progress("/proc bellek denetimi tamamlandı", true);
 }
 
+fn resolve_xdg_dir_opt(kind: &str, home: &Path) -> Option<PathBuf> {
+    let out = Command::new("xdg-user-dir").arg(kind).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    if p == home || !p.is_dir() {
+        return None;
+    }
+    Some(p)
+}
+
 fn scan_quick_locations(state: &mut ScanState) {
     if state.is_cancelled() {
         return;
     }
-    // 1. Check /etc/ld.so.preload (high-value Linux rootkit indicator)
-    state.set_phase("1/4 Rootkit & Cron Denetimi", 12, "/etc/ld.so.preload");
+    // 1. High-value system rootkit & persistence locations (ALWAYS scanned before Downloads)
+    state.set_phase("1/4 Rootkit, Cron & Sistem Kalıcılık Denetimi", 12, "/etc/ld.so.preload");
     let ld_preload = Path::new("/etc/ld.so.preload");
     if ld_preload.is_file() {
         state.locations.push("/etc/ld.so.preload".to_string());
@@ -635,8 +686,19 @@ fn scan_quick_locations(state: &mut ScanState) {
         }
     }
 
-    // 2. System cron directories
-    for p in ["/etc/crontab", "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly"] {
+    // 2. System cron, profile.d, rc.local, and systemd units
+    for p in [
+        "/etc/crontab",
+        "/etc/cron.d",
+        "/etc/cron.daily",
+        "/etc/cron.hourly",
+        "/etc/cron.weekly",
+        "/etc/cron.monthly",
+        "/var/spool/cron",
+        "/etc/profile.d",
+        "/etc/rc.local",
+        "/etc/systemd/system",
+    ] {
         if state.is_cancelled() {
             return;
         }
@@ -646,19 +708,46 @@ fn scan_quick_locations(state: &mut ScanState) {
             if path.is_file() {
                 scan_single_file(state, path);
             } else {
-                walk_and_scan(state, path, 0);
+                walk_and_scan_with_limit(state, path, 0, 2);
             }
         }
     }
 
-    // 3. User startup, persistence & downloads
+    // 3. Temp malware drop zones (/tmp, /var/tmp, /dev/shm) BEFORE Downloads so crowded Downloads
+    // cannot exhaust MAX_FILES_QUICK and starve active temp staging directories.
     if state.is_cancelled() {
         return;
     }
-    state.set_phase("2/4 Başlangıç Betikleri & İndirilenler", 40, "$HOME");
+    state.set_phase("2/4 Geçici Dizinler (/tmp, /var/tmp, /dev/shm)", 36, "/tmp");
+    for tmp_dir in ["/tmp", "/var/tmp", "/dev/shm"] {
+        if state.is_cancelled() {
+            return;
+        }
+        let p = Path::new(tmp_dir);
+        if p.is_dir() {
+            state.locations.push(tmp_dir.to_string());
+            walk_and_scan_with_limit(state, p, 0, 2);
+        }
+    }
+
+    // 4. User startup, persistence, local binaries, Desktop & Downloads
+    if state.is_cancelled() {
+        return;
+    }
+    state.set_phase("3/4 Başlangıç Betikleri, Masaüstü & İndirilenler", 62, "$HOME");
     if let Ok(home) = env::var("HOME") {
         let h = PathBuf::from(home);
-        for rc in [".bashrc", ".zshrc", ".profile", ".bash_profile"] {
+        for rc in [
+            ".bashrc",
+            ".zshrc",
+            ".profile",
+            ".bash_profile",
+            ".zprofile",
+            ".zshenv",
+            ".xinitrc",
+            ".xprofile",
+            ".config/fish/config.fish",
+        ] {
             if state.is_cancelled() {
                 return;
             }
@@ -668,36 +757,39 @@ fn scan_quick_locations(state: &mut ScanState) {
                 scan_single_file(state, &p);
             }
         }
+
+        let mut user_dirs: Vec<PathBuf> = Vec::new();
         for sub in [
             ".config/autostart",
             ".config/systemd/user",
-            "Downloads",
-            "İndirilenler",
+            ".local/bin",
+            ".local/share/applications",
         ] {
-            if state.is_cancelled() {
+            let d = h.join(sub);
+            if d.is_dir() {
+                user_dirs.push(d);
+            }
+        }
+        for xdg_kind in ["DOWNLOAD", "DESKTOP"] {
+            if let Some(d) = resolve_xdg_dir_opt(xdg_kind, &h) {
+                if !user_dirs.iter().any(|existing| existing == &d) {
+                    user_dirs.push(d);
+                }
+            }
+        }
+        for sub in ["Downloads", "İndirilenler", "Desktop", "Masaüstü"] {
+            let d = h.join(sub);
+            if d.is_dir() && !user_dirs.iter().any(|existing| existing == &d) {
+                user_dirs.push(d);
+            }
+        }
+
+        for dir in user_dirs {
+            if state.is_cancelled() || state.hit_file_limit() {
                 return;
             }
-            let dir = h.join(sub);
-            if dir.is_dir() {
-                state.locations.push(dir.display().to_string());
-                walk_and_scan(state, &dir, 0);
-            }
-        }
-    }
-
-    // 4. Temp malware drop zones (/tmp, /var/tmp, /dev/shm) - shallow scan (depth <= 2)
-    if state.is_cancelled() {
-        return;
-    }
-    state.set_phase("3/4 Geçici Dizinler (/tmp, /var/tmp, /dev/shm)", 68, "/tmp");
-    for tmp_dir in ["/tmp", "/var/tmp", "/dev/shm"] {
-        if state.is_cancelled() {
-            return;
-        }
-        let p = Path::new(tmp_dir);
-        if p.is_dir() {
-            state.locations.push(tmp_dir.to_string());
-            walk_and_scan_with_limit(state, p, 0, 2);
+            state.locations.push(dir.display().to_string());
+            walk_and_scan(state, &dir, 0);
         }
     }
 }
@@ -988,12 +1080,6 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let is_appimage = fname.to_ascii_lowercase().ends_with(".appimage");
 
-    // Cap regular ELF files and AppImages at 64 MiB; larger files are still SHA-256 hashed below
-    if !is_appimage && size > MAX_ELF_FILE_BYTES {
-        state.skipped_large_files += 1;
-        return;
-    }
-
     state.files_scanned += 1;
     let stage_cap = state.progress_max.saturating_sub(1).min(98);
     if state.files_scanned % 30 == 0 && state.progress_pct < stage_cap {
@@ -1002,13 +1088,15 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     state.emit_progress(&display_path, state.files_scanned == 1);
     let start_idx = state.findings.len();
 
-    // 0. Embedded offline SHA-256 signature DB check (EICAR + merged malware feeds, zero ClamAV needed)
+    // 0. Embedded offline SHA-256 signature DB check (up to 256 MiB, even for files > 64 MiB!)
     let mut file_sha256: Option<String> = None;
+    let mut had_exact_sig = false;
     if size <= MAX_HASH_FILE_BYTES {
         if let Ok(hash) = crate::analyzer::threat_intel::sha256_file(path) {
             if let Some(hit) = crate::analyzer::sig_db::check_file_hash_local(&display_path, &hash)
             {
                 state.findings.push(hit);
+                had_exact_sig = true;
             }
             file_sha256 = Some(hash);
         }
@@ -1016,7 +1104,7 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
 
     // Honor SHA-256 pinned user-trusted files ONLY when exact malware DB (SIG001) did not hit.
     // Modifying even 1 byte changes the SHA-256 and automatically resumes full scanning.
-    if state.findings.len() == start_idx {
+    if !had_exact_sig {
         if let Some(ref hash) = file_sha256 {
             if state.settings.is_file_trusted(path, hash) {
                 return;
@@ -1024,8 +1112,14 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         }
     }
 
-    // 1. Arch package archive (.pkg.tar.zst) — cancellable fast sweep without per-file cold clamscan
-    if fname.ends_with(".pkg.tar.zst") || fname.ends_with(".pkg.tar") {
+    // Cap deep in-memory content inspection at 64 MiB for non-AppImages (SHA-256 was already verified above)
+    if !is_appimage && size > MAX_ELF_FILE_BYTES {
+        state.skipped_large_files += 1;
+        return;
+    }
+
+    // 1. Supported archives (.pkg.tar.zst, .tar.zst, .tar.gz, .tgz, .tar, .zip, .jar, .apk, .whl)
+    if is_supported_archive_name(fname) {
         if let Ok((_entries, mut found)) =
             analyze_package_archive_for_sweep(path, &state.cancel_flag, file_sha256.is_some())
         {
@@ -1035,30 +1129,96 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
             state.findings.extend(found);
         }
     } else if let Ok(mut file) = File::open(path) {
-        let mut header = [0u8; 4];
-        let n = file.read(&mut header).unwrap_or(0);
+        let mut peek = [0u8; 512];
+        let n = file.read(&mut peek).unwrap_or(0);
         if n > 0 {
+            let head = &peek[..n];
+            let is_elf = n >= 4 && &head[..4] == b"\x7fELF";
+            let is_pe = n >= 2 && head[0] == b'M' && head[1] == b'Z';
+            let has_shebang = n >= 2 && head[0] == b'#' && head[1] == b'!';
+
+            // 1b. File masquerading detection (e.g. invoice.pdf or photo.jpg containing ELF/PE/shebang)
+            if let Some(masq) = detect_file_masquerading(&display_path, fname, is_elf, is_pe, has_shebang) {
+                state.findings.push(masq);
+            }
+
             // 2. ELF Executable & AppImage inspection (un-sandboxed Linux executables)
-            if (n >= 4 && header == *b"\x7fELF") || is_appimage {
+            if is_elf || is_appimage {
                 let max_read = MAX_ELF_FILE_BYTES;
                 let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
-                bytes.extend_from_slice(&header[..n]);
+                bytes.extend_from_slice(head);
                 let mut limited = file.take(max_read.saturating_sub(n as u64));
                 if limited.read_to_end(&mut bytes).is_ok() {
-                    scan_elf_standalone(state, &display_path, &bytes);
-                    for f in crate::analyzer::elf_deep::analyze_elf_deep(&display_path, &bytes) {
-                        // Avoid duplicate hits with AV003/AV004/AV005
-                        if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
-                            state.findings.push(f);
+                    if !had_exact_sig {
+                        if let Some(eicar) =
+                            crate::analyzer::sig_db::check_eicar_bytes(&display_path, &bytes)
+                        {
+                            state.findings.push(eicar);
                         }
                     }
-                    // Cap lossy UTF-8 IOC regex sweep on raw binaries to 2 MiB to prevent 60-96 MiB allocations on AppImages
-                    let ioc_slice = &bytes[..bytes.len().min(2 * 1024 * 1024)];
+                    let before_elf = state.findings.len();
+                    scan_elf_standalone(state, &display_path, &bytes);
+                    let has_av003 = state.findings[before_elf..]
+                        .iter()
+                        .any(|f| f.rule_id == "AV003");
+                    let has_av004 = state.findings[before_elf..]
+                        .iter()
+                        .any(|f| f.rule_id == "AV004");
+                    let has_av005 = state.findings[before_elf..]
+                        .iter()
+                        .any(|f| f.rule_id == "AV005");
+                    for f in crate::analyzer::elf_deep::analyze_elf_deep(&display_path, &bytes) {
+                        if (f.rule_id == "ELF001" && has_av003)
+                            || (f.rule_id == "ELF002" && has_av004)
+                            || (f.rule_id == "ELF003" && has_av005)
+                        {
+                            continue;
+                        }
+                        state.findings.push(f);
+                    }
+                    // Scan both head (2 MiB) and tail/overlay (1 MiB) for embedded C2 IPs / malicious URLs
+                    let head_ioc = &bytes[..bytes.len().min(2 * 1024 * 1024)];
                     state
                         .findings
                         .extend(crate::analyzer::sig_db::check_text_iocs_local(
                             &display_path,
-                            &String::from_utf8_lossy(ioc_slice),
+                            &String::from_utf8_lossy(head_ioc),
+                        ));
+                    if bytes.len() > 2 * 1024 * 1024 {
+                        let tail_start = bytes.len().saturating_sub(1024 * 1024);
+                        state
+                            .findings
+                            .extend(crate::analyzer::sig_db::check_text_iocs_local(
+                                &display_path,
+                                &String::from_utf8_lossy(&bytes[tail_start..]),
+                            ));
+                    }
+                    if state.settings.yara_enabled {
+                        state
+                            .findings
+                            .extend(scan_bytes_with_yara(&display_path, &bytes));
+                    }
+                }
+            } else if is_pe || is_binary_payload_name(fname) {
+                // 3. Windows PE (MZ) & binary payload inspection (up to 16 MiB)
+                let max_read = 16 * 1024 * 1024u64;
+                let mut bytes = Vec::with_capacity((size.min(max_read)) as usize);
+                bytes.extend_from_slice(head);
+                let mut limited = file.take(max_read.saturating_sub(n as u64));
+                if limited.read_to_end(&mut bytes).is_ok() {
+                    if !had_exact_sig {
+                        if let Some(eicar) =
+                            crate::analyzer::sig_db::check_eicar_bytes(&display_path, &bytes)
+                        {
+                            state.findings.push(eicar);
+                        }
+                    }
+                    let head_ioc = &bytes[..bytes.len().min(2 * 1024 * 1024)];
+                    state
+                        .findings
+                        .extend(crate::analyzer::sig_db::check_text_iocs_local(
+                            &display_path,
+                            &String::from_utf8_lossy(head_ioc),
                         ));
                     if state.settings.yara_enabled {
                         state
@@ -1067,36 +1227,88 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
                     }
                 }
             } else {
-                // 3. Text / Script / Desktop Entry / Service file inspection
-                let is_script_like = is_scannable_text_name(fname)
-                    || (n >= 2 && header[0] == b'#' && header[1] == b'!');
-                if is_script_like && size <= MAX_TEXT_FILE_BYTES {
-                    if let Ok(content) = fs::read_to_string(path) {
-                        let is_install = fname.ends_with(".install");
-                        let mut found = scan_script_content(&display_path, &content, is_install);
-                        found.extend(crate::analyzer::sig_db::check_text_iocs_local(
-                            &display_path,
-                            &content,
-                        ));
-                        if fname.ends_with(".desktop") {
-                            found.extend(scan_desktop_entry(&display_path, &content));
+                // 4. Text / Script / Desktop Entry / Systemd Service / Extensionless Text inspection
+                if is_yara_rule_name(fname) {
+                    // Never run YARA or script heuristics against declarative .yar/.yara rule files
+                    // (SHA-256 exact signature DB was already checked at step 0).
+                } else {
+                    let looks_plain_text = !head.contains(&0) && std::str::from_utf8(head).is_ok();
+                    let is_named_text = is_scannable_text_name(fname);
+                    let is_passive_doc = is_passive_doc_or_data_name(fname);
+                    let is_exec_bit = {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            meta.permissions().mode() & 0o111 != 0
                         }
-                        if state.settings.yara_enabled {
-                            found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
-                            let shadow =
-                                crate::analyzer::deobfuscate::deobfuscate_script(&content);
-                            if shadow != content {
-                                for f in scan_bytes_with_yara(&display_path, shadow.as_bytes()) {
-                                    let already_seen = found.iter().any(|existing| {
-                                        existing.rule_id == f.rule_id && existing.file == f.file
-                                    });
-                                    if !already_seen {
-                                        found.push(f);
+                        #[cfg(not(unix))]
+                        {
+                            false
+                        }
+                    };
+                    let is_script_like = is_named_text
+                        || has_shebang
+                        || (looks_plain_text
+                            && size <= 2 * 1024 * 1024
+                            && !is_non_script_media_name(fname)
+                            && (!is_passive_doc || is_exec_bit));
+
+                    if is_script_like && size <= MAX_TEXT_FILE_BYTES {
+                        if let Ok(content) = fs::read_to_string(path) {
+                            let mut found = Vec::new();
+                            if !had_exact_sig {
+                                if let Some(eicar) = crate::analyzer::sig_db::check_eicar_bytes(
+                                    &display_path,
+                                    content.as_bytes(),
+                                ) {
+                                    found.push(eicar);
+                                }
+                            }
+                            let is_install = fname.ends_with(".install");
+                            found.extend(scan_script_content(&display_path, &content, is_install));
+                            let shadow = crate::analyzer::deobfuscate::deobfuscate_script(&content);
+                            found.extend(crate::analyzer::sig_db::check_text_iocs_local(
+                                &display_path,
+                                &shadow,
+                            ));
+                            if fname.ends_with(".desktop") {
+                                found.extend(scan_desktop_entry(&display_path, &content));
+                            } else if fname.ends_with(".service") || fname.ends_with(".timer") {
+                                found.extend(scan_systemd_unit(&display_path, &content));
+                            }
+                            if state.settings.yara_enabled {
+                                found.extend(scan_bytes_with_yara(&display_path, content.as_bytes()));
+                                if shadow != content {
+                                    for f in scan_bytes_with_yara(&display_path, shadow.as_bytes()) {
+                                        let already_seen = found.iter().any(|existing| {
+                                            existing.rule_id == f.rule_id && existing.file == f.file
+                                        });
+                                        if !already_seen {
+                                            found.push(f);
+                                        }
                                     }
                                 }
                             }
+                            state.findings.extend(found);
                         }
-                        state.findings.extend(found);
+                    } else if size <= 1024 * 1024 {
+                        // 5. Catch-all for passive docs/data and small unknown files (<= 1 MiB): EICAR + YARA
+                        let mut bytes = Vec::with_capacity(size as usize);
+                        bytes.extend_from_slice(head);
+                        if file.read_to_end(&mut bytes).is_ok() {
+                            if !had_exact_sig {
+                                if let Some(eicar) =
+                                    crate::analyzer::sig_db::check_eicar_bytes(&display_path, &bytes)
+                                {
+                                    state.findings.push(eicar);
+                                }
+                            }
+                            if state.settings.yara_enabled && !is_passive_doc {
+                                state
+                                    .findings
+                                    .extend(scan_bytes_with_yara(&display_path, &bytes));
+                            }
+                        }
                     }
                 }
             }
@@ -1114,6 +1326,157 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
     }
 }
 
+fn is_yara_rule_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some("yar" | "yara")
+    )
+}
+
+fn is_passive_doc_or_data_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some(
+            "md" | "markdown"
+                | "rst"
+                | "adoc"
+                | "tex"
+                | "html"
+                | "htm"
+                | "css"
+                | "scss"
+                | "svg"
+                | "xml"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "lock"
+                | "csv"
+                | "tsv"
+                | "log"
+                | "ini"
+                | "cfg"
+                | "map"
+        )
+    )
+}
+
+fn is_non_script_media_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some(
+            "jpg"
+                | "jpeg"
+                | "png"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "mp3"
+                | "mp4"
+                | "mkv"
+                | "avi"
+                | "flac"
+                | "ogg"
+                | "wav"
+                | "webm"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "otf"
+                | "pdf"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "odt"
+                | "iso"
+                | "img"
+                | "qcow2"
+                | "sqlite"
+                | "db"
+        )
+    )
+}
+
+fn is_binary_payload_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some("exe" | "dll" | "scr" | "msi" | "com" | "ko" | "so")
+    )
+}
+
+/// Flags executable masquerading: a file with a passive document/media extension (`.pdf`, `.jpg`,
+/// `.png`, `.docx`, `.mp4`, etc.) whose actual header is an ELF binary, Windows PE, or `#!` script.
+fn detect_file_masquerading(
+    filepath: &str,
+    fname: &str,
+    is_elf: bool,
+    is_pe: bool,
+    has_shebang: bool,
+) -> Option<Finding> {
+    if !(is_elf || is_pe || has_shebang) {
+        return None;
+    }
+    let lower = fname.to_ascii_lowercase();
+    let ext = Path::new(&lower).extension().and_then(|e| e.to_str())?;
+    let passive_ext = matches!(
+        ext,
+        "pdf"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "mp3"
+            | "mp4"
+            | "mkv"
+            | "avi"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "odt"
+    );
+    if !passive_ext {
+        return None;
+    }
+    let real_kind = if is_elf {
+        "Linux ELF çalıştırılabilir dosyası"
+    } else if is_pe {
+        "Windows PE (MZ) çalıştırılabilir dosyası"
+    } else {
+        "Kabuk / betik çalıştırılabilir dosyası (#!)"
+    };
+    Some(Finding {
+        rule_id: "AV007".to_string(),
+        severity: Severity::Critical,
+        category: Category::Obfuscation,
+        title_tr: format!("Uzantı sahteciliği (Masquerading): '.{ext}' kılığında çalıştırılabilir dosya"),
+        title_en: format!("Executable masquerading as a '.{ext}' file"),
+        explanation_tr: format!(
+            "Dosya '.{ext}' (belge/medya) uzantısı taşıyor ancak içeriği gerçekte bir {real_kind}. Zararlı yazılımlar kullanıcıyı kandırmak için bu tekniği kullanır."
+        ),
+        explanation_en: format!(
+            "File claims to be a '.{ext}' document/media file but its magic header reveals an executable payload."
+        ),
+        file: Some(filepath.to_string()),
+        line: None,
+        snippet: Some(format!("{fname} -> {real_kind}")),
+        points: 65,
+    })
+}
+
 fn scan_desktop_entry(filepath: &str, content: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (idx, line) in content.lines().enumerate() {
@@ -1122,9 +1485,16 @@ fn scan_desktop_entry(filepath: &str, content: &str) -> Vec<Finding> {
             let lower = exec_cmd.to_ascii_lowercase();
             if lower.contains("/tmp/")
                 || lower.contains("/dev/shm/")
+                || lower.contains("/var/tmp/")
                 || lower.contains("curl ")
                 || lower.contains("wget ")
                 || lower.contains("base64")
+                || lower.contains("bash -c")
+                || lower.contains("sh -c")
+                || lower.contains("python -c")
+                || lower.contains("python3 -c")
+                || lower.contains("perl -e")
+                || lower.contains("eval ")
             {
                 findings.push(Finding {
                     rule_id: "AV002".to_string(),
@@ -1132,12 +1502,49 @@ fn scan_desktop_entry(filepath: &str, content: &str) -> Vec<Finding> {
                     category: Category::Persistence,
                     title_tr: "Masaüstü kısayolunda (.desktop) şüpheli çalıştırma komutu".to_string(),
                     title_en: "Suspicious Exec command inside .desktop launcher".to_string(),
-                    explanation_tr: "Bu uygulama kısayolu geçici bir klasörden (/tmp, /dev/shm) veya internet indirme komutuyla program başlatmaya çalışıyor.".to_string(),
-                    explanation_en: "Desktop shortcut executes a payload from /tmp or invokes network/base64 commands.".to_string(),
+                    explanation_tr: "Bu uygulama kısayolu geçici bir klasörden (/tmp, /dev/shm) veya kabuk/indirme komutuyla program başlatmaya çalışıyor.".to_string(),
+                    explanation_en: "Desktop shortcut executes a payload from /tmp or invokes inline shell/network/base64 commands.".to_string(),
                     file: Some(filepath.to_string()),
                     line: Some(idx + 1),
                     snippet: Some(truncate_snippet(trimmed)),
-                    points: 40,
+                    points: 45,
+                });
+            }
+        }
+    }
+    findings
+}
+
+fn scan_systemd_unit(filepath: &str, content: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        let exec_val = trimmed
+            .strip_prefix("ExecStart=")
+            .or_else(|| trimmed.strip_prefix("ExecStartPre="))
+            .or_else(|| trimmed.strip_prefix("ExecStartPost="));
+        if let Some(cmd) = exec_val {
+            let lower = cmd.to_ascii_lowercase();
+            if lower.contains("/tmp/")
+                || lower.contains("/dev/shm/")
+                || lower.contains("/var/tmp/")
+                || lower.contains("curl ")
+                || lower.contains("wget ")
+                || lower.contains("base64")
+                || (lower.contains("bash -c") && (lower.contains("http") || lower.contains("/dev/tcp")))
+            {
+                findings.push(Finding {
+                    rule_id: "AV008".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::Persistence,
+                    title_tr: "Systemd servis dosyasında (.service) şüpheli kalıcı komut".to_string(),
+                    title_en: "Suspicious ExecStart persistence command in systemd unit".to_string(),
+                    explanation_tr: "Bu systemd servisi geçici dizinlerden (/tmp, /dev/shm) veya ağ/base64 komutuyla arka planda gizlice kod çalıştıracak şekilde yapılandırılmış.".to_string(),
+                    explanation_en: "Systemd unit executes a payload from temp directories or invokes network/base64 commands persistently.".to_string(),
+                    file: Some(filepath.to_string()),
+                    line: Some(idx + 1),
+                    snippet: Some(truncate_snippet(trimmed)),
+                    points: 55,
                 });
             }
         }
@@ -1201,29 +1608,57 @@ fn is_scannable_text_name(fname: &str) -> bool {
     let lower = fname.to_ascii_lowercase();
     fname == "PKGBUILD"
         || fname == "crontab"
+        || fname == "authorized_keys"
         || fname.starts_with(".bash")
         || fname.starts_with(".zsh")
-        || fname == ".profile"
-        || lower.ends_with(".sh")
-        || lower.ends_with(".bash")
-        || lower.ends_with(".zsh")
-        || lower.ends_with(".install")
-        || lower.ends_with(".py")
-        || lower.ends_with(".pl")
-        || lower.ends_with(".pm")
-        || lower.ends_with(".rb")
-        || lower.ends_with(".php")
-        || lower.ends_with(".lua")
-        || lower.ends_with(".js")
-        || lower.ends_with(".mjs")
-        || lower.ends_with(".cjs")
-        || lower.ends_with(".ts")
-        || lower.ends_with(".tsx")
-        || lower.ends_with(".jsx")
-        || lower.ends_with(".ps1")
-        || lower.ends_with(".desktop")
-        || lower.ends_with(".service")
-        || lower.ends_with(".timer")
+        || matches!(
+            fname,
+            ".profile" | ".zprofile" | ".zshenv" | ".xinitrc" | ".xprofile" | "rc.local"
+        )
+        || matches!(
+            Path::new(&lower).extension().and_then(|e| e.to_str()),
+            Some(
+                "sh" | "bash"
+                    | "zsh"
+                    | "fish"
+                    | "csh"
+                    | "ksh"
+                    | "install"
+                    | "py"
+                    | "pyw"
+                    | "pl"
+                    | "pm"
+                    | "rb"
+                    | "php"
+                    | "phtml"
+                    | "lua"
+                    | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "ts"
+                    | "tsx"
+                    | "jsx"
+                    | "ps1"
+                    | "psm1"
+                    | "bat"
+                    | "cmd"
+                    | "vbs"
+                    | "hta"
+                    | "awk"
+                    | "sed"
+                    | "desktop"
+                    | "service"
+                    | "timer"
+                    | "socket"
+                    | "rules"
+                    | "conf"
+                    | "cfg"
+                    | "ini"
+                    | "env"
+                    | "txt"
+                    | "run"
+            )
+        )
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
         return 0;
     }
 
-    if crate::integration::pause::is_pause_active() {
+    if crate::integration::pause::is_pause_active_for_hook() {
         eprintln!(
             "{} Koruma duraklatıldı; kurulum güvenlik kontrolü atlandı. Sürdürmek için: aurshield pause --resume",
             "[AURSHIELD HOOK]".yellow().bold()
@@ -59,7 +59,7 @@ pub fn run_pacman_hook_check(threshold: Severity, lang: Language) -> i32 {
         return 0;
     }
 
-    let settings = crate::settings::AppSettings::load();
+    let settings = crate::settings::AppSettings::load_for_hook();
     let search_dirs = crate::integration::stores::all_store_cache_dirs();
     let mut blocked = false;
 

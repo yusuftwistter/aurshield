@@ -22,6 +22,8 @@ pub struct AppSettings {
     pub auto_scan_on_install: bool,
     pub auto_scan_background: bool,
     pub auto_scan_interval_hours: u32,
+    #[serde(default)]
+    pub realtime_watch_enabled: bool,
     #[serde(default = "default_true")]
     pub start_in_tray_on_boot: bool,
     #[serde(default = "default_true")]
@@ -51,6 +53,7 @@ impl Default for AppSettings {
             auto_scan_on_install: true,
             auto_scan_background: false,
             auto_scan_interval_hours: 24,
+            realtime_watch_enabled: false,
             start_in_tray_on_boot: true,
             minimize_to_tray_on_close: true,
             auto_check_app_updates: true,
@@ -133,6 +136,52 @@ impl AppSettings {
     }
 }
 
+/// Looks up a user's home directory from `/etc/passwd` by username or numeric UID.
+fn lookup_passwd_home(target_user: Option<&str>, target_uid: Option<&str>) -> Option<PathBuf> {
+    let raw = fs::read_to_string("/etc/passwd").ok()?;
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split(':').collect();
+        if cols.len() < 6 {
+            continue;
+        }
+        let matched = target_user.is_some_and(|u| cols[0] == u)
+            || target_uid.is_some_and(|id| cols[2] == id);
+        if matched && !cols[5].trim().is_empty() {
+            return Some(PathBuf::from(cols[5].trim()));
+        }
+    }
+    None
+}
+
+/// Resolves the invoking desktop user's home directory even when invoked via `sudo` / `pkexec`
+/// (e.g. inside pacman PreTransaction hooks where `HOME=/root`).
+pub fn effective_invoking_user_home() -> Option<PathBuf> {
+    if let Ok(sudo_user) = env::var("SUDO_USER") {
+        let u = sudo_user.trim();
+        if !u.is_empty() && u != "root" {
+            if let Some(home) = lookup_passwd_home(Some(u), None) {
+                return Some(home);
+            }
+            let fallback = PathBuf::from("/home").join(u);
+            if fallback.is_dir() {
+                return Some(fallback);
+            }
+        }
+    }
+    if let Ok(pkexec_uid) = env::var("PKEXEC_UID") {
+        let id = pkexec_uid.trim();
+        if !id.is_empty() && id != "0" {
+            if let Some(home) = lookup_passwd_home(None, Some(id)) {
+                return Some(home);
+            }
+        }
+    }
+    env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn config_dir() -> PathBuf {
     if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
         if !xdg.trim().is_empty() {
@@ -168,6 +217,20 @@ impl AppSettings {
             }
         }
         Self::default()
+    }
+
+    /// Loads user settings when running as `root` inside a pacman ALPM hook by checking
+    /// the invoking `SUDO_USER` / `PKEXEC_UID` config directory first.
+    pub fn load_for_hook() -> Self {
+        if let Some(user_home) = effective_invoking_user_home() {
+            let user_cfg = user_home.join(".config/aurshield/config.json");
+            if let Ok(raw) = fs::read_to_string(&user_cfg) {
+                if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                    return parsed;
+                }
+            }
+        }
+        Self::load()
     }
 
     pub fn save(&self) -> Result<(), io::Error> {

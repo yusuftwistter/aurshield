@@ -248,9 +248,26 @@ pub fn get_pause_status() -> PauseStatus {
     evaluate_pause(state.as_ref(), unix_now(), boot_id.as_deref())
 }
 
-/// True while the user has paused protection (used by hook, watch and auto-scan).
+/// True while the user has paused protection (used by watch and auto-scan).
 pub fn is_pause_active() -> bool {
     get_pause_status().active
+}
+
+/// Checks pause state for pacman ALPM hooks running as `root` (via `sudo`/`pkexec`),
+/// checking both the invoking desktop user's `pause.json` and the current `HOME` path.
+pub fn is_pause_active_for_hook() -> bool {
+    let now = unix_now();
+    let boot_id = current_boot_id();
+    if let Some(user_home) = crate::settings::effective_invoking_user_home() {
+        let user_pause = user_home.join(".local/share/aurshield/pause.json");
+        if let Some(state) = load_pause_state_from(&user_pause) {
+            if evaluate_pause(Some(&state), now, boot_id.as_deref()).active {
+                return true;
+            }
+        }
+    }
+    let state = load_pause_state_from(&pause_file_path());
+    evaluate_pause(state.as_ref(), now, boot_id.as_deref()).active
 }
 
 #[cfg(test)]

@@ -608,6 +608,14 @@ prepare() {
 
           <div class="setting-row">
             <div>
+              <h3 class="setting-title" data-i18n="setRealtimeWatch">Gerçek Zamanlı Dosya Koruması (Anlık inotify Kalkanı)</h3>
+              <p id="watch-status-desc" class="setting-desc" data-i18n="setRealtimeWatchDesc">İndirilenler, Masaüstü, başlangıç klasörleri ve /tmp, /dev/shm içine yeni düşen her dosyayı anında tarar ve tehdit bulduğunda bildirir.</p>
+            </div>
+            <input id="opt-realtime-watch" type="checkbox" class="toggle-pill" aria-label="Gerçek zamanlı dosya koruması" />
+          </div>
+
+          <div class="setting-row">
+            <div>
               <h3 class="setting-title" data-i18n="setAutoBg">Otomatik Arka Plan Virüs Taraması</h3>
               <p class="setting-desc" data-i18n="setAutoBgDesc">Bilgisayarınız açıldığında ve seçtiğiniz aralıklarla sisteminizi (systemd zamanlayıcı ile) otomatik tarar.</p>
             </div>
@@ -661,7 +669,7 @@ prepare() {
           <div class="setting-row">
             <div>
               <h3 class="setting-title" data-i18n="setYara">YARA Zararlı İmza Motoru</h3>
-              <p class="setting-desc" data-i18n="setYaraDesc">14 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.</p>
+              <p class="setting-desc" data-i18n="setYaraDesc">24 yerleşik Linux tehdit kuralı + özel (~/.config/aurshield/rules/*.yar) imzaları tarar.</p>
             </div>
             <input id="opt-yara" type="checkbox" class="toggle-pill" checked aria-label="YARA imza motoru" />
           </div>

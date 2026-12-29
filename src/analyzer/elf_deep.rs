@@ -59,11 +59,18 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 2. Cryptominer binary indicators
+    // 2. Cryptominer binary indicators (case-sensitive fast paths + common uppercase variants)
     if contains(b"stratum+tcp://")
         || contains(b"stratum+ssl://")
+        || contains(b"STRATUM+TCP://")
         || contains(b"xmrig")
+        || contains(b"XMRig")
+        || contains(b"XMRIG")
         || contains(b"kdevtmpfsi")
+        || contains(b"cpuminer")
+        || contains(b"lolMiner")
+        || contains(b"nbminer")
+        || (contains(b"randomx") && contains(b"stratum"))
     {
         findings.push(Finding {
             rule_id: "ELF002".to_string(),
@@ -80,30 +87,36 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 3. Infostealer heuristic (browser credential DB + master key)
-    if contains(b"Login Data")
+    // 3. Infostealer heuristic (Chrome/Brave/Chromium, Firefox, Discord/Telegram, or SSH/Wallet harvest)
+    let chrome_stealer = contains(b"Login Data")
         && contains(b"Local State")
-        && (contains(b"Google/Chrome") || contains(b"BraveSoftware") || contains(b"chromium"))
-    {
+        && (contains(b"Google/Chrome") || contains(b"BraveSoftware") || contains(b"chromium"));
+    let firefox_stealer = contains(b"key4.db")
+        && contains(b"logins.json")
+        && (contains(b"mozilla/firefox") || contains(b".mozilla"));
+    let discord_tg_stealer = (contains(b"discord/Local Storage/leveldb")
+        || contains(b"Telegram Desktop/tdata"))
+        && (contains(b"discord.com/api/webhooks") || contains(b"api.telegram.org/bot"));
+    let wallet_ssh_stealer = contains(b".ssh/id_rsa")
+        && (contains(b".electrum") || contains(b".solana") || contains(b"Exodus"))
+        && (contains(b"http://") || contains(b"https://"));
+    if chrome_stealer || firefox_stealer || discord_tg_stealer || wallet_ssh_stealer {
         findings.push(Finding {
             rule_id: "ELF003".to_string(),
             severity: Severity::High,
             category: Category::CredentialTheft,
-            title_tr: format!("Tarayıcı şifre hırsızı (Infostealer) belirtisi: {display_path}"),
-            title_en: format!("Browser credential stealer (Infostealer) indicator: {display_path}"),
-            explanation_tr: "İkili dosya tarayıcıların kayıtlı şifre (Login Data) ve şifreleme anahtarı (Local State) veritabanlarını birlikte hedefliyor.".to_string(),
-            explanation_en: "Binary targets both browser saved passwords (Login Data) and master key (Local State).".to_string(),
+            title_tr: format!("Tarayıcı / cüzdan / token bilgi hırsızı (Infostealer) belirtisi: {display_path}"),
+            title_en: format!("Credential / wallet / token infostealer indicator: {display_path}"),
+            explanation_tr: "İkili dosya tarayıcı şifre veritabanlarını (Login Data/key4.db), Discord/Telegram oturumlarını veya SSH/kripto cüzdanlarını birlikte hedefliyor.".to_string(),
+            explanation_en: "Binary targets browser saved passwords, Discord/Telegram session stores, or SSH/crypto wallets.".to_string(),
             file: Some(display_path.to_string()),
             line: None,
             snippet: None,
-            points: 50,
+            points: 55,
         });
     }
 
     // 4. Fileless in-memory execution (`memfd_create` paired with `fexecve` or `execveat`).
-    // Note: Wayland/Chromium/Electron/Qt/Rust apps legitimately use `memfd_create` + `/proc/self/fd/`
-    // for shared memory buffers, and known container/sandbox runtimes (snap-seccomp, bwrap, runc)
-    // legitimately combine memfd/exec primitives outside temp drop zones.
     if contains(b"memfd_create")
         && (contains(b"fexecve") || contains(b"execveat"))
         && !is_legitimate_sandbox_binary(display_path)
@@ -123,9 +136,76 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 5. UPX Packer + High Shannon Entropy (Zero-day packed malware heuristic)
+    // 5. Process memory injection (`ptrace` + `/proc/%d/mem` or `process_vm_writev`)
+    if ((contains(b"ptrace")
+        && (contains(b"/proc/%d/mem") || contains(b"PTRACE_POKETEXT") || contains(b"PTRACE_POKEDATA")))
+        || (contains(b"process_vm_writev") && contains(b"ptrace")))
+        && !is_legitimate_debugger_or_sandbox(display_path)
+    {
+        findings.push(Finding {
+            rule_id: "ELF008".to_string(),
+            severity: Severity::High,
+            category: Category::PrivilegeEscalation,
+            title_tr: format!("Süreç belleği enjeksiyonu (ptrace / process_vm_writev): {display_path}"),
+            title_en: format!("Process memory injection primitives (ptrace / process_vm_writev): {display_path}"),
+            explanation_tr: "Çalıştırılabilir dosya başka bir sürecin belleğine doğrudan kod yazmaya (ptrace PTRACE_POKETEXT / /proc/pid/mem / process_vm_writev) yönelik düşük seviye izler içeriyor.".to_string(),
+            explanation_en: "Binary contains low-level process memory injection primitives (ptrace code write or process_vm_writev).".to_string(),
+            file: Some(display_path.to_string()),
+            line: None,
+            snippet: Some("ptrace + process memory write".to_string()),
+            points: 45,
+        });
+    }
+
+    // 6. Kernel module / kmem rootkit loading inside non-kmod binaries
+    if (contains(b"finit_module") || contains(b"init_module"))
+        && (contains(b"/dev/kmem") || contains(b"/proc/kallsyms"))
+        && !is_legitimate_kmod_binary(display_path)
+    {
+        findings.push(Finding {
+            rule_id: "ELF009".to_string(),
+            severity: Severity::Critical,
+            category: Category::PrivilegeEscalation,
+            title_tr: format!("Çekirdek modülü / kmem rootkit yükleyici belirtisi: {display_path}"),
+            title_en: format!("Kernel module / kmem rootkit loader indicator: {display_path}"),
+            explanation_tr: "İkili dosya çekirdek modülü yükleme (init_module/finit_module) ile birlikte /dev/kmem veya /proc/kallsyms erişimi barındırıyor.".to_string(),
+            explanation_en: "Binary combines raw kernel module loading syscalls with /dev/kmem or /proc/kallsyms references.".to_string(),
+            file: Some(display_path.to_string()),
+            line: None,
+            snippet: Some("init_module/finit_module + kmem/kallsyms".to_string()),
+            points: 65,
+        });
+    }
+
+    // 7. Userland LD_PRELOAD shared-library rootkit (`dlsym` + `RTLD_NEXT` + directory/PAM hiding hooks)
+    let is_shared_lib = display_path.contains(".so")
+        || (bytes.len() >= 18 && bytes[16] == 3 && bytes[17] == 0); // ET_DYN
+    if is_shared_lib
+        && contains(b"dlsym")
+        && (contains(b"readdir64") || contains(b"readdir"))
+        && (contains(b"/etc/ld.so.preload")
+            || contains(b"pam_authenticate")
+            || contains(b"hide_pid")
+            || contains(b"MAGIC_GID")
+            || contains(b"__lxstat"))
+    {
+        findings.push(Finding {
+            rule_id: "ELF010".to_string(),
+            severity: Severity::Critical,
+            category: Category::PrivilegeEscalation,
+            title_tr: format!("LD_PRELOAD kullanıcı-alanı rootkit kütüphanesi şüphesi: {display_path}"),
+            title_en: format!("Suspected LD_PRELOAD userland rootkit shared library: {display_path}"),
+            explanation_tr: "Paylaşılan kütüphane dlsym/readdir kancalaması ile dosya/süreç gizleme veya PAM parola yakalama (userland rootkit) belirtileri gösteriyor.".to_string(),
+            explanation_en: "Shared object hooks readdir/PAM via dlsym, a classic Linux LD_PRELOAD userland rootkit technique.".to_string(),
+            file: Some(display_path.to_string()),
+            line: None,
+            snippet: Some("dlsym + readdir/PAM hook".to_string()),
+            points: 65,
+        });
+    }
+
+    // 8. UPX Packer + High Shannon Entropy (Zero-day packed malware heuristic)
     let is_upx = contains(b"UPX!") && (contains(b"UPX0") || contains(b"UPX1"));
-    // Sample up to 2 MiB for fast entropy measurement
     let sample_len = bytes.len().min(2 * 1024 * 1024);
     let entropy = shannon_entropy(&bytes[..sample_len]);
 
@@ -153,7 +233,6 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         && bytes.len() >= 16 * 1024
         && entropy >= 7.65
     {
-        // Note: AppImages are SquashFS-compressed so high entropy is normal for them; only flag raw ELF binaries with extreme entropy (>= 7.65)
         findings.push(Finding {
             rule_id: "ELF006".to_string(),
             severity: Severity::Medium,
@@ -175,31 +254,68 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 6. Embedded raw public IPv4 HTTP/HTTPS URL inside binary (advisory unless matched in C2 IP DB)
-    let text_lossy = String::from_utf8_lossy(&bytes[..bytes.len().min(1024 * 1024)]);
-    for cap in embedded_ipv4_regex().captures_iter(&text_lossy) {
-        if let Some(ip_m) = cap.get(1) {
-            let ip = ip_m.as_str();
-            if is_suspicious_public_ipv4(ip) {
-                findings.push(Finding {
-                    rule_id: "ELF007".to_string(),
-                    severity: Severity::Medium,
-                    category: Category::DownloadAndExecute,
-                    title_tr: format!("İkili dosya içinde gömülü harici ham IP adresi ({ip})"),
-                    title_en: format!("Hardcoded external raw IPv4 URL ({ip}) in binary"),
-                    explanation_tr: "Programın içine alan adı yerine ham genel IP adresi gömülmüş. Meşru bir test/servis adresi değilse kaynağı doğrulamanız önerilir.".to_string(),
-                    explanation_en: "Binary contains a hardcoded public raw IPv4 URL instead of a domain name. Verify the source if unexpected.".to_string(),
-                    file: Some(display_path.to_string()),
-                    line: None,
-                    snippet: Some(cap.get(0).map(|m| m.as_str()).unwrap_or(ip).to_string()),
-                    points: 18,
-                });
-                break; // One finding per binary is sufficient
+    // 9. Embedded raw public IPv4 HTTP/HTTPS URL inside binary (inspect both head 1 MiB and tail/overlay 1 MiB
+    // so large Go/Rust/PyInstaller binaries that store strings near EOF are never missed)
+    let mut ip_slices: Vec<&[u8]> = vec![&bytes[..bytes.len().min(1024 * 1024)]];
+    if bytes.len() > 1024 * 1024 {
+        let tail_start = bytes.len().saturating_sub(1024 * 1024);
+        ip_slices.push(&bytes[tail_start..]);
+    }
+    'outer: for slice in ip_slices {
+        let text_lossy = String::from_utf8_lossy(slice);
+        for cap in embedded_ipv4_regex().captures_iter(&text_lossy) {
+            if let Some(ip_m) = cap.get(1) {
+                let ip = ip_m.as_str();
+                if is_suspicious_public_ipv4(ip) {
+                    findings.push(Finding {
+                        rule_id: "ELF007".to_string(),
+                        severity: Severity::Medium,
+                        category: Category::DownloadAndExecute,
+                        title_tr: format!("İkili dosya içinde gömülü harici ham IP adresi ({ip})"),
+                        title_en: format!("Hardcoded external raw IPv4 URL ({ip}) in binary"),
+                        explanation_tr: "Programın içine alan adı yerine ham genel IP adresi gömülmüş. Meşru bir test/servis adresi değilse kaynağı doğrulamanız önerilir.".to_string(),
+                        explanation_en: "Binary contains a hardcoded public raw IPv4 URL instead of a domain name. Verify the source if unexpected.".to_string(),
+                        file: Some(display_path.to_string()),
+                        line: None,
+                        snippet: Some(cap.get(0).map(|m| m.as_str()).unwrap_or(ip).to_string()),
+                        points: 18,
+                    });
+                    break 'outer;
+                }
             }
         }
     }
 
     findings
+}
+
+fn is_legitimate_debugger_or_sandbox(display_path: &str) -> bool {
+    if is_legitimate_sandbox_binary(display_path) {
+        return true;
+    }
+    let Some(fname) = std::path::Path::new(display_path.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        fname.to_ascii_lowercase().as_str(),
+        "gdb" | "gdbserver" | "lldb" | "lldb-server" | "strace" | "ltrace" | "valgrind" | "rr" | "perf"
+    )
+}
+
+fn is_legitimate_kmod_binary(display_path: &str) -> bool {
+    let Some(fname) = std::path::Path::new(display_path.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        fname.to_ascii_lowercase().as_str(),
+        "kmod" | "modprobe" | "insmod" | "rmmod" | "depmod" | "lsmod" | "systemd-udevd"
+    )
 }
 
 /// Returns `true` only for syntactically valid, globally routable public IPv4 addresses,

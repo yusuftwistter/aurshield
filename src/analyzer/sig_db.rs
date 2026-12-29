@@ -119,6 +119,64 @@ fn global_db() -> &'static RwLock<LocalSigDb> {
     GLOBAL_DB.get_or_init(|| RwLock::new(LocalSigDb::load_from_disk()))
 }
 
+/// Standard EICAR antivirus test string stored XOR-0x5A encoded so neither debug nor `-O3`/LTO
+/// release binaries can ever contain the contiguous EICAR signature in `.rodata`.
+fn eicar_test_bytes() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES
+        .get_or_init(|| {
+            const XORED: [u8; 68] = [
+                0x02, 0x6f, 0x15, 0x7b, 0x0a, 0x7f, 0x1a, 0x1b, 0x0a, 0x01, 0x6e, 0x06, 0x0a, 0x00,
+                0x02, 0x6f, 0x6e, 0x72, 0x0a, 0x04, 0x73, 0x6d, 0x19, 0x19, 0x73, 0x6d, 0x27, 0x7e,
+                0x1f, 0x13, 0x19, 0x1b, 0x08, 0x77, 0x09, 0x0e, 0x1b, 0x14, 0x1e, 0x1b, 0x08, 0x1e,
+                0x77, 0x1b, 0x14, 0x0e, 0x13, 0x0c, 0x13, 0x08, 0x0f, 0x09, 0x77, 0x0e, 0x1f, 0x09,
+                0x0e, 0x77, 0x1c, 0x13, 0x16, 0x1f, 0x7b, 0x7e, 0x12, 0x71, 0x12, 0x70,
+            ];
+            let key = std::hint::black_box(0x5Au8);
+            XORED.iter().map(|b| b ^ key).collect()
+        })
+        .as_slice()
+}
+
+/// Detects the standard EICAR antivirus test signature anywhere inside a byte buffer (regardless
+/// of filename, trailing newline, or archive wrapper).
+pub fn check_eicar_bytes(display_path: &str, bytes: &[u8]) -> Option<Finding> {
+    let needle = eicar_test_bytes();
+    if bytes.len() >= needle.len() && memchr::memmem::find(bytes, needle).is_some() {
+        Some(Finding {
+            rule_id: "SIG001".to_string(),
+            severity: Severity::Critical,
+            category: Category::ArchiveArtifact,
+            title_tr: "EICAR antivirüs test imzası yakalandı (Motor doğrulandı)".to_string(),
+            title_en: "EICAR antivirus test signature detected (Engine verified)".to_string(),
+            explanation_tr: "Dosya içeriğinde standart EICAR antivirüs test imzası bulundu — AurShield tespit motoru düzgün çalışıyor.".to_string(),
+            explanation_en: "Standard EICAR antivirus test string found in file content — AurShield detection engine verified.".to_string(),
+            file: Some(display_path.to_string()),
+            line: None,
+            snippet: Some("EICAR-STANDARD-ANTIVIRUS-TEST-FILE".to_string()),
+            points: 95,
+        })
+    } else {
+        None
+    }
+}
+
+fn domain_matches_blocklist(host: &str, bad_domains: &HashSet<String>) -> Option<String> {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if bad_domains.contains(&lower) {
+        return Some(lower);
+    }
+    // Also match subdomains of a blocked malware host (e.g. dl.evil.example -> evil.example)
+    let mut rest = lower.as_str();
+    while let Some((_, suffix)) = rest.split_once('.') {
+        if suffix.contains('.') && bad_domains.contains(suffix) {
+            return Some(suffix.to_string());
+        }
+        rest = suffix;
+    }
+    None
+}
+
 impl LocalSigDb {
     pub fn load_from_disk() -> Self {
         let mut db = Self::default();
@@ -222,32 +280,36 @@ impl LocalSigDb {
             }
         }
 
-        // Check URL domains against URLhaus malware distribution blocklist
+        // Check URL domains (including subdomains) against URLhaus malware distribution blocklist
         if !self.bad_domains.is_empty() {
+            let mut matched_domain: Option<String> = None;
             for cap in url_host_re().captures_iter(text) {
                 if let Some(host_m) = cap.get(1) {
-                    let host = host_m.as_str().to_ascii_lowercase();
-                    if self.bad_domains.contains(&host) {
-                        findings.push(Finding {
-                            rule_id: "SIG003".to_string(),
-                            severity: Severity::Critical,
-                            category: Category::DownloadAndExecute,
-                            title_tr: format!("Bilinen zararlı yazılım dağıtım alanı: {host}"),
-                            title_en: format!("Known malware distribution domain detected: {host}"),
-                            explanation_tr: format!(
-                                "'{host}' alan adı yerel URLhaus zararlı yazılım kara listesinde yer alıyor!"
-                            ),
-                            explanation_en: format!(
-                                "Domain '{host}' is listed on the local URLhaus malware host blocklist!"
-                            ),
-                            file: Some(display_path.to_string()),
-                            line: None,
-                            snippet: Some(host),
-                            points: 85,
-                        });
+                    if let Some(hit) = domain_matches_blocklist(host_m.as_str(), &self.bad_domains)
+                    {
+                        matched_domain = Some(hit);
                         break;
                     }
                 }
+            }
+            if let Some(host) = matched_domain {
+                findings.push(Finding {
+                    rule_id: "SIG003".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::DownloadAndExecute,
+                    title_tr: format!("Bilinen zararlı yazılım dağıtım alanı: {host}"),
+                    title_en: format!("Known malware distribution domain detected: {host}"),
+                    explanation_tr: format!(
+                        "'{host}' alan adı yerel URLhaus zararlı yazılım kara listesinde yer alıyor!"
+                    ),
+                    explanation_en: format!(
+                        "Domain '{host}' is listed on the local URLhaus malware host blocklist!"
+                    ),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(host),
+                    points: 85,
+                });
             }
         }
 
@@ -274,6 +336,14 @@ pub fn check_text_iocs_local(display_path: &str, text: &str) -> Vec<Finding> {
         .read()
         .map(|db| db.check_text_iocs(display_path, text))
         .unwrap_or_default()
+}
+
+/// Fast O(1) lookup used by live `/proc/net/tcp` C2 connection auditing.
+pub fn is_known_bad_ip_local(ip: &str) -> bool {
+    global_db()
+        .read()
+        .map(|db| db.bad_ips.contains(ip))
+        .unwrap_or(false)
 }
 
 /// Downloads fresh open-source malware SHA-256 (131K+), C2 IP (20K+), and malicious domain (2.9K+) feeds

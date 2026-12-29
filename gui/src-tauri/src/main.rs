@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod tray_linux;
+
 use aurshield::analyzer::{diff, pkgbuild, reputation, scan_local_path};
 use aurshield::aur::client::AurClient;
 use aurshield::integration::wrapper::detect_aur_helper;
@@ -78,6 +81,7 @@ struct SystemStatusDto {
     yara_rule_count: usize,
     hook_installed: bool,
     hook_path: String,
+    watch_status: aurshield::integration::watch::WatchServiceStatus,
 }
 
 struct ActiveScanState {
@@ -288,6 +292,7 @@ fn get_pause_status_cmd() -> aurshield::integration::pause::PauseStatus {
 
 #[tauri::command]
 fn pause_protection_cmd(
+    app: tauri::AppHandle,
     mode: String,
     minutes: Option<u32>,
 ) -> Result<aurshield::integration::pause::PauseStatus, String> {
@@ -298,12 +303,45 @@ fn pause_protection_cmd(
         "until_resume" => PauseMode::UntilResume,
         other => return Err(format!("Geçersiz duraklatma modu: {other}")),
     };
-    aurshield::integration::pause::pause_protection(mode, minutes)
+    let st = aurshield::integration::pause::pause_protection(mode, minutes)?;
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        if let Some(tray_state) = app.try_state::<tray_linux::LinuxTrayState>() {
+            tray_linux::sync_linux_tray_paused(&tray_state, st.active);
+        }
+    }
+    let _ = app;
+    Ok(st)
 }
 
 #[tauri::command]
-fn resume_protection_cmd() -> Result<aurshield::integration::pause::PauseStatus, String> {
-    aurshield::integration::pause::resume_protection()
+fn resume_protection_cmd(
+    app: tauri::AppHandle,
+) -> Result<aurshield::integration::pause::PauseStatus, String> {
+    let st = aurshield::integration::pause::resume_protection()?;
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        if let Some(tray_state) = app.try_state::<tray_linux::LinuxTrayState>() {
+            tray_linux::sync_linux_tray_paused(&tray_state, st.active);
+        }
+    }
+    let _ = app;
+    Ok(st)
+}
+
+#[tauri::command]
+fn get_watch_status_cmd() -> aurshield::integration::watch::WatchServiceStatus {
+    aurshield::integration::watch::get_watch_service_status()
+}
+
+#[tauri::command]
+fn toggle_watch_service_cmd(
+    enabled: bool,
+) -> Result<aurshield::integration::watch::WatchServiceStatus, String> {
+    aurshield::integration::watch::configure_watch_service(enabled)
+        .map_err(|e| format!("Gerçek zamanlı koruma servisi güncellenemedi: {e}"))
 }
 
 #[tauri::command]
@@ -322,6 +360,7 @@ fn get_system_status_cmd() -> SystemStatusDto {
     let yara_rule_count = aurshield::analyzer::yara_rules::load_all_rules().len();
     let hook_path = "/etc/pacman.d/hooks/00-aurshield.hook".to_string();
     let hook_installed = Path::new(&hook_path).exists();
+    let watch_status = aurshield::integration::watch::get_watch_service_status();
 
     SystemStatusDto {
         distro,
@@ -338,6 +377,7 @@ fn get_system_status_cmd() -> SystemStatusDto {
         yara_rule_count,
         hook_installed,
         hook_path,
+        watch_status,
     }
 }
 
@@ -597,6 +637,7 @@ fn save_settings_cmd(
     let _ = aurshield::integration::autostart::configure_tray_autostart(
         settings.start_in_tray_on_boot,
     );
+    let _ = aurshield::integration::watch::configure_watch_service(settings.realtime_watch_enabled);
     aurshield::integration::autostart::configure_auto_scan(
         settings.auto_scan_background,
         settings.auto_scan_interval_hours,
@@ -826,20 +867,21 @@ fn single_instance_socket_path() -> std::path::PathBuf {
     std::path::PathBuf::from(format!("/tmp/aurshield-gui-{user}.sock"))
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager;
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
 }
 
 fn main() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use tauri::menu::{Menu, MenuItem};
-    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::{Emitter, Manager, WindowEvent};
 
     // CRITICAL for Wayland (KDE Plasma / GNOME / Hyprland / Sway):
@@ -931,75 +973,88 @@ fn main() {
                 }
             }
 
-            let show_item = MenuItem::with_id(app, "show", "AurShield'i Aç", true, None::<&str>)?;
-            let quick_item = MenuItem::with_id(
-                app,
-                "quick_scan",
-                "Hızlı Virüs Taraması Başlat",
-                true,
-                None::<&str>,
-            )?;
-            let update_item = MenuItem::with_id(
-                app,
-                "check_update",
-                "Güncellemeleri Kontrol Et",
-                true,
-                None::<&str>,
-            )?;
-            let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
-            let menu =
-                Menu::with_items(app, &[&show_item, &quick_item, &update_item, &quit_item])?;
+            // On Linux, Tauri's tray-icon crate uses libappindicator, which ignores
+            // show_menu_on_left_click(false) and always opens the menu on left-click.
+            // Use native StatusNotifierItem (ksni) over D-Bus so left-click triggers Activate
+            // (opening the main window) and right-click opens the context menu cleanly.
+            #[cfg(target_os = "linux")]
+            let linux_tray_started = {
+                let handle = tray_linux::spawn_linux_tray(app.handle(), socket_for_quit.clone());
+                let started = handle.is_some();
+                app.manage(tray_linux::LinuxTrayState { handle });
+                started
+            };
+            #[cfg(not(target_os = "linux"))]
+            let linux_tray_started = false;
 
-            let mut tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .tooltip("AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı")
-                .on_tray_icon_event(|tray, event| {
-                    // Left click always brings the main window to the front (restores it even
-                    // when it is minimized, hidden in the tray or just behind other windows).
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main_window(tray.app_handle());
-                    }
-                })
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "show" => show_main_window(app),
-                    "quick_scan" => {
-                        std::thread::spawn(|| {
-                            let settings = aurshield::settings::AppSettings::load();
-                            let _ = aurshield::analyzer::system_scan::run_system_scan(
-                                aurshield::analyzer::system_scan::AvScanMode::Quick,
-                                &settings,
-                            );
-                        });
-                    }
-                    "check_update" => {
-                        show_main_window(app);
-                        let handle = app.clone();
-                        std::thread::spawn(move || {
-                            if let Ok(info) =
-                                aurshield::integration::app_update::check_for_app_update(true)
-                            {
-                                let _ = handle.emit("app-update-checked", info);
-                            }
-                        });
-                    }
-                    "quit" => {
-                        #[cfg(unix)]
-                        let _ = fs::remove_file(&socket_for_quit);
-                        app.exit(0);
-                    }
-                    _ => {}
-                });
+            if !linux_tray_started {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+                let show_item =
+                    MenuItem::with_id(app, "show", "AurShield'i Aç", true, None::<&str>)?;
+                let quick_item = MenuItem::with_id(
+                    app,
+                    "quick_scan",
+                    "Hızlı Virüs Taraması Başlat",
+                    true,
+                    None::<&str>,
+                )?;
+                let update_item = MenuItem::with_id(
+                    app,
+                    "check_update",
+                    "Güncellemeleri Kontrol Et",
+                    true,
+                    None::<&str>,
+                )?;
+                let quit_item = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+                let menu =
+                    Menu::with_items(app, &[&show_item, &quick_item, &update_item, &quit_item])?;
+
+                let mut tray = TrayIconBuilder::new()
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .tooltip("AurShield — Arch Linux Antivirüs & Güvenlik Kalkanı")
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    })
+                    .on_menu_event(move |app, event| match event.id.as_ref() {
+                        "show" => show_main_window(app),
+                        "quick_scan" => {
+                            show_main_window(app);
+                            let _ = app.emit("tray-start-quick-scan", ());
+                        }
+                        "check_update" => {
+                            show_main_window(app);
+                            let handle = app.clone();
+                            std::thread::spawn(move || {
+                                if let Ok(info) =
+                                    aurshield::integration::app_update::check_for_app_update(true)
+                                {
+                                    let _ = handle.emit("app-update-checked", info);
+                                }
+                            });
+                        }
+                        "quit" => {
+                            #[cfg(unix)]
+                            let _ = fs::remove_file(&socket_for_quit);
+                            app.exit(0);
+                        }
+                        _ => {}
+                    });
+
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                let _ = tray.build(app);
             }
-            let _ = tray.build(app);
 
             // Auto-register XDG autostart on first run when enabled in settings
             let boot_settings = aurshield::settings::AppSettings::load();
@@ -1049,7 +1104,7 @@ fn main() {
                     {
                         aurshield::integration::notify::send_desktop_notification(
                             "AurShield Arka Planda Çalışıyor",
-                            "Uygulama sistem tepsisine küçültüldü. Tamamen kapatmak için tepsi simgesine sağ tıklayıp Çıkış seçin.",
+                            "Uygulama sistem tepsisine küçültüldü. Açmak için simgeye sol tıklayın, tamamen kapatmak için sağ tıklayıp Çıkış seçin.",
                             false,
                         );
                     }
@@ -1061,6 +1116,8 @@ fn main() {
             get_pause_status_cmd,
             pause_protection_cmd,
             resume_protection_cmd,
+            get_watch_status_cmd,
+            toggle_watch_service_cmd,
             scan_aur_package_cmd,
             scan_custom_text_cmd,
             scan_aur_diff_cmd,

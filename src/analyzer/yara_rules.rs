@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BUILTIN_YARA_RULES: &str = include_str!("../../rules/arch_linux_threats.yar");
-pub const BUILTIN_RULES_VERSION: u32 = 2;
+pub const BUILTIN_RULES_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub enum YaraPatternKind {
@@ -18,6 +18,10 @@ pub enum YaraPatternKind {
     Regex {
         raw: String,
         regex: BytesRegex,
+    },
+    Hex {
+        raw: String,
+        bytes: Vec<Option<u8>>,
     },
 }
 
@@ -35,7 +39,9 @@ pub enum YaraCondition {
     AnyOfPrefix(String),
     AllOfPrefix(String),
     AtLeastOfPrefix(usize, String),
+    AtLeastOfVars(usize, Vec<String>),
     Var(String),
+    Not(Box<YaraCondition>),
     And(Vec<YaraCondition>),
     Or(Vec<YaraCondition>),
 }
@@ -128,6 +134,13 @@ impl YaraRule {
             YaraPatternKind::Regex { regex, .. } => regex
                 .find(data)
                 .map(|m| String::from_utf8_lossy(m.as_bytes()).to_string()),
+            YaraPatternKind::Hex { raw, bytes } => {
+                if match_hex_pattern(data, bytes) {
+                    Some(format!("{{{raw}}}"))
+                } else {
+                    None
+                }
+            }
         };
         pat_cache[idx] = Some(result.clone());
         result
@@ -206,6 +219,29 @@ impl YaraRule {
                 pat_cache,
                 evidence,
             ),
+            YaraCondition::AtLeastOfVars(n, var_ids) => {
+                let min_needed = (*n).max(1);
+                let mut matched = 0usize;
+                let mut local_ev = Vec::new();
+                for var_id in var_ids {
+                    for idx in 0..self.strings.len() {
+                        if self.strings[idx].id == *var_id {
+                            if let Some(m) =
+                                self.match_pattern_at(idx, data, lower_cache, pat_cache)
+                            {
+                                matched += 1;
+                                local_ev.push(m);
+                                if matched >= min_needed {
+                                    evidence.extend(local_ev);
+                                    return true;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                false
+            }
             YaraCondition::Var(var_id) => {
                 for idx in 0..self.strings.len() {
                     if self.strings[idx].id == *var_id {
@@ -217,6 +253,10 @@ impl YaraRule {
                     }
                 }
                 false
+            }
+            YaraCondition::Not(inner) => {
+                let mut ignored_ev = Vec::new();
+                !self.eval_condition(inner, data, lower_cache, pat_cache, &mut ignored_ev)
             }
             YaraCondition::And(parts) => {
                 if parts.is_empty() {
@@ -410,7 +450,62 @@ fn parse_yara_pattern(id: String, rhs: &str) -> Option<YaraStringPattern> {
         });
     }
 
+    if let Some(rest) = rhs.strip_prefix('{') {
+        let end = rest.find('}')?;
+        let raw = rest[..end].trim().to_string();
+        let mut bytes = Vec::new();
+        for tok in raw.split_whitespace() {
+            if tok == "??" {
+                bytes.push(None);
+            } else if tok.len() == 2 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
+                let b = u8::from_str_radix(tok, 16).ok()?;
+                bytes.push(Some(b));
+            } else {
+                return None;
+            }
+        }
+        if bytes.is_empty() {
+            return None;
+        }
+        return Some(YaraStringPattern {
+            id,
+            kind: YaraPatternKind::Hex { raw, bytes },
+        });
+    }
+
     None
+}
+
+fn match_hex_pattern(haystack: &[u8], pattern: &[Option<u8>]) -> bool {
+    let plen = pattern.len();
+    if plen == 0 || plen > haystack.len() {
+        return false;
+    }
+    // Anchor on the first non-wildcard byte via memchr for fast scanning
+    let Some((anchor_off, anchor_byte)) = pattern
+        .iter()
+        .enumerate()
+        .find_map(|(i, b)| b.map(|v| (i, v)))
+    else {
+        return true;
+    };
+    let mut start = anchor_off;
+    let last_anchor = haystack.len() - (plen - anchor_off);
+    while start <= last_anchor {
+        let Some(rel) = memchr::memchr(anchor_byte, &haystack[start..=last_anchor]) else {
+            return false;
+        };
+        let cand = start + rel - anchor_off;
+        if pattern
+            .iter()
+            .enumerate()
+            .all(|(i, expected)| expected.is_none_or(|b| haystack[cand + i] == b))
+        {
+            return true;
+        }
+        start = start + rel + 1;
+    }
+    false
 }
 
 fn strip_outer_parens(expr: &str) -> &str {
@@ -496,6 +591,10 @@ fn parse_condition_expr(raw: &str) -> Option<YaraCondition> {
     }
 
     let lower = expr.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("not ") {
+        let orig_rest = &expr[expr.len() - rest.len()..];
+        return parse_condition_expr(orig_rest).map(|inner| YaraCondition::Not(Box::new(inner)));
+    }
     if lower == "all of them" {
         return Some(YaraCondition::AllOfThem);
     }
@@ -508,7 +607,8 @@ fn parse_condition_expr(raw: &str) -> Option<YaraCondition> {
         }
     }
 
-    // Group wildcards: `any of ($clip*)`, `all of ($key*)`, `2 of ($a*)`
+    // Group wildcards: `any of ($clip*)`, `all of ($key*)`, `2 of ($a*)`,
+    // or explicit variable tuples: `2 of ($b, $c, $d)`, `any of ($x, $y)`
     if let Some(of_pos) = lower.find(" of ") {
         let lhs = lower[..of_pos].trim();
         let rhs = expr[of_pos + 4..].trim();
@@ -524,6 +624,24 @@ fn parse_condition_expr(raw: &str) -> Option<YaraCondition> {
                 }
                 if let Ok(n) = lhs.parse::<usize>() {
                     return Some(YaraCondition::AtLeastOfPrefix(n, prefix));
+                }
+            }
+        } else if inner.contains(',') {
+            let vars: Vec<String> = inner
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with('$') && s.len() >= 2)
+                .collect();
+            if !vars.is_empty() {
+                let needed = if lhs == "any" {
+                    Some(1)
+                } else if lhs == "all" {
+                    Some(vars.len())
+                } else {
+                    lhs.parse::<usize>().ok()
+                };
+                if let Some(n) = needed {
+                    return Some(YaraCondition::AtLeastOfVars(n, vars));
                 }
             }
         }
@@ -687,6 +805,15 @@ pub fn validate_curated_yara_source(src: &str) -> Result<Vec<YaraRule>, String> 
                     if raw.len() < 6 || matches!(raw.as_str(), ".*" | ".+" | "^.*$" | ".{1,}") {
                         return Err(format!(
                             "'{}' kuralında aşırı genel veya çok kısa regex deseni reddedildi.",
+                            rule.name
+                        ));
+                    }
+                }
+                YaraPatternKind::Hex { bytes, .. } => {
+                    let concrete = bytes.iter().filter(|b| b.is_some()).count();
+                    if concrete < 4 {
+                        return Err(format!(
+                            "'{}' kuralında çok kısa hex bayt deseni (<4 sabit bayt) reddedildi.",
                             rule.name
                         ));
                     }

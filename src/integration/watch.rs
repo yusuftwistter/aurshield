@@ -19,8 +19,10 @@ use std::sync::Arc;
 pub const WATCH_SERVICE_NAME: &str = "aurshield-watch.service";
 
 const INOTIFY_EVENT_HEADER_LEN: usize = 16; // wd(i32) + mask(u32) + cookie(u32) + len(u32)
+const FILE_EVENT_MASK: u32 = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO;
 const WATCH_MASK: u32 = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE;
-const MAX_WATCH_DIRS: usize = 512;
+const MAX_WATCH_DIRS: usize = 1024;
+const MAX_NEW_DIR_INITIAL_FILES: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchServiceStatus {
@@ -32,9 +34,40 @@ pub struct WatchServiceStatus {
     pub message: String,
 }
 
-/// Default directories watched in real-time: user download/desktop folders plus tmpfs staging.
+fn push_unique_dir(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if candidate.is_dir() && !paths.iter().any(|p| p == &candidate) {
+        paths.push(candidate);
+    }
+}
+
+fn resolve_xdg_user_dir(kind: &str) -> Option<PathBuf> {
+    let out = Command::new("xdg-user-dir").arg(kind).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(text);
+    // Avoid watching the entire $HOME if xdg-user-dir falls back to $HOME
+    if let Ok(home) = env::var("HOME") {
+        if p == Path::new(&home) {
+            return None;
+        }
+    }
+    p.is_dir().then_some(p)
+}
+
+/// Default directories watched in real-time: user download/desktop/autostart/local-bin folders
+/// plus tmpfs staging (`/tmp`, `/var/tmp`, `/dev/shm`).
 pub fn default_watch_paths() -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    for xdg_kind in ["DOWNLOAD", "DESKTOP"] {
+        if let Some(dir) = resolve_xdg_user_dir(xdg_kind) {
+            push_unique_dir(&mut paths, dir);
+        }
+    }
     if let Ok(home) = env::var("HOME") {
         let home = PathBuf::from(home);
         for sub in [
@@ -42,18 +75,15 @@ pub fn default_watch_paths() -> Vec<PathBuf> {
             "İndirilenler",
             "Desktop",
             "Masaüstü",
+            ".config/autostart",
+            ".config/systemd/user",
+            ".local/bin",
         ] {
-            let candidate = home.join(sub);
-            if candidate.is_dir() {
-                paths.push(candidate);
-            }
+            push_unique_dir(&mut paths, home.join(sub));
         }
     }
     for dir in ["/tmp", "/var/tmp", "/dev/shm"] {
-        let candidate = PathBuf::from(dir);
-        if candidate.is_dir() {
-            paths.push(candidate);
-        }
+        push_unique_dir(&mut paths, PathBuf::from(dir));
     }
     paths
 }
@@ -319,11 +349,22 @@ where
                 if name_bytes.is_empty() {
                     continue;
                 }
-                let Some(dir) = wd_dirs.get(&wd) else {
+                let Some(dir) = wd_dirs.get(&wd).cloned() else {
                     continue;
                 };
                 let candidate = dir.join(OsStr::from_bytes(name_bytes));
-                if candidate.is_file() {
+                let is_dir_event = (mask & libc::IN_ISDIR) != 0 || candidate.is_dir();
+                if is_dir_event {
+                    if let Some(name) = candidate.file_name().and_then(|n| n.to_str()) {
+                        if !matches!(name, ".git" | "node_modules" | "target" | ".cache")
+                            && !name.starts_with(".mount_")
+                        {
+                            watch_dir_tree(fd, &candidate, 2, &mut wd_dirs);
+                            let mut scanned = 0usize;
+                            emit_initial_dir_files(&candidate, 2, &mut scanned, &mut on_event);
+                        }
+                    }
+                } else if (mask & FILE_EVENT_MASK) != 0 && candidate.is_file() {
                     on_event(&candidate);
                 }
             }
@@ -334,4 +375,34 @@ where
         libc::close(fd);
     }
     Ok(())
+}
+
+fn emit_initial_dir_files<F>(dir: &Path, depth: usize, scanned: &mut usize, on_event: &mut F)
+where
+    F: FnMut(&Path),
+{
+    if *scanned >= MAX_NEW_DIR_INITIAL_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *scanned >= MAX_NEW_DIR_INITIAL_FILES {
+            break;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_file() {
+            *scanned += 1;
+            on_event(&path);
+        } else if ft.is_dir() && depth > 0 {
+            emit_initial_dir_files(&path, depth - 1, scanned, on_event);
+        }
+    }
 }

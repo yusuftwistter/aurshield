@@ -809,7 +809,8 @@ fn main() {
                 );
                 process::exit(1);
             }
-            let settings = AppSettings::load();
+            let mut settings = AppSettings::load();
+            let mut settings_loaded_at = Instant::now();
             println!(
                 "{} Gerçek zamanlı izleme başladı ({} klasör). Çıkmak için Ctrl+C.",
                 "[İZLEME]".green().bold(),
@@ -823,13 +824,27 @@ fn main() {
                 if aurshield::integration::pause::is_pause_active() {
                     return;
                 }
+                let Ok(meta) = std::fs::metadata(file) else {
+                    return;
+                };
+                if meta.len() == 0 {
+                    return;
+                }
                 let now = Instant::now();
+                if settings_loaded_at.elapsed() >= Duration::from_secs(5) {
+                    settings = AppSettings::load();
+                    settings_loaded_at = now;
+                }
                 if let Some(prev) = recent.get(file) {
                     if now.duration_since(*prev) < Duration::from_secs(3) {
                         return;
                     }
                 }
+                if recent.len() > 2048 {
+                    recent.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(30));
+                }
                 recent.insert(file.to_path_buf(), now);
+                let scan_start = Instant::now();
                 let findings = scan_file_for_watch(file, &settings);
                 let actionables: Vec<_> = findings
                     .iter()
@@ -838,6 +853,33 @@ fn main() {
                 if actionables.is_empty() {
                     return;
                 }
+                let warnings_found = findings.iter().filter(|f| f.is_advisory_warning()).count();
+                let threat_points: u32 = actionables.iter().map(|f| f.points).sum();
+                let score = threat_points.min(100);
+                let max_sev = actionables.iter().map(|f| f.severity).max();
+                let verdict = aurshield::model::Verdict::from_score_and_max(score, max_sev);
+                aurshield::analyzer::quarantine::append_history(
+                    aurshield::analyzer::quarantine::ScanHistoryEntry {
+                        id: format!("RT-{}", chrono::Utc::now().timestamp_millis()),
+                        timestamp: chrono::Utc::now()
+                            .format("%Y-%m-%d %H:%M:%S UTC")
+                            .to_string(),
+                        mode: "realtime".to_string(),
+                        target: format!("Gerçek Zamanlı Koruma: {}", file.display()),
+                        manual_path: Some(file.display().to_string()),
+                        items_scanned: 1,
+                        files_scanned: 1,
+                        apps_checked: 0,
+                        threats_found: actionables.len(),
+                        warnings_found,
+                        score,
+                        verdict,
+                        duration_ms: scan_start.elapsed().as_millis() as u64,
+                        cancelled: false,
+                        scanned_locations: vec![file.display().to_string()],
+                        findings: findings.iter().take(50).cloned().collect(),
+                    },
+                );
                 println!(
                     "{} {} ({} tehdit)",
                     "[TEHDİT]".red().bold(),
@@ -856,9 +898,9 @@ fn main() {
                     );
                 }
                 if settings.notifications_enabled {
-                    let title = format!("AurShield — Tehdit Tespit Edildi!");
+                    let title = "AurShield — Gerçek Zamanlı Tehdit Yakalandı!".to_string();
                     let body = format!(
-                        "{}: {} tehdit bulundu ({}).",
+                        "{}: {} tehdit bulundu ({}). Karantina için AurShield'i açın.",
                         file.display(),
                         actionables.len(),
                         actionables[0].rule_id

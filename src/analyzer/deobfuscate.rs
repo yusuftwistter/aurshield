@@ -567,47 +567,195 @@ fn unquote_literal(raw: &str) -> Option<String> {
     Some(inner.to_string())
 }
 
+fn from_char_code_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)fromCharCode\(\s*([0-9,\s]+)\s*\)").unwrap())
+}
+
+fn py_chr_chain_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:chr\(\s*\d{2,3}\s*\)\s*\+\s*){3,}chr\(\s*\d{2,3}\s*\)").unwrap())
+}
+
+fn rev_pipe_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:echo(?:\s+-[neE]+)*|printf)\s+(['"])([^'"\n]{6,256})['"]\s*\|\s*rev\b|rev\s*<<<\s*(['"])([^'"\n]{6,256})['"]"#)
+            .unwrap()
+    })
+}
+
+fn powershell_enc_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:-e|-ec|-enc|-encodedcommand)\s+([A-Za-z0-9+/=_-]{16,})").unwrap()
+    })
+}
+
+/// Replaces `$IFS` / `${IFS}` separators with ASCII space and strips unquoted shell backslash
+/// letter-splitting (e.g. `c\url` -> `curl`, `\b\a\s\h` -> `bash`).
+pub fn normalize_ifs_and_shell_escapes(line: &str) -> String {
+    let mut s = line.replace("${IFS}", " ").replace("$IFS", " ");
+    if !s.contains('\\') {
+        return s;
+    }
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            out.push('\'');
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && !in_single && !in_double && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            // In unquoted POSIX/bash shell, `\x` for any ASCII letter/digit/dash/slash literally means `x`.
+            if next.is_ascii_alphabetic() {
+                out.push(next as char);
+                i += 2;
+                continue;
+            }
+        }
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    s = out;
+    s
+}
+
+/// Decodes JS `String.fromCharCode(99,117,114,108)` and Python `chr(99)+chr(117)+...` sequences.
+pub fn decode_char_codes(line: &str) -> String {
+    let mut current = line.to_string();
+    if current.contains("fromCharCode") || current.contains("fromcharcode") {
+        current = from_char_code_regex()
+            .replace_all(&current, |caps: &regex::Captures| {
+                let mut decoded = String::new();
+                for part in caps[1].split(',') {
+                    if let Ok(code) = part.trim().parse::<u32>() {
+                        if (0x20..=0x7E).contains(&code) {
+                            decoded.push(code as u8 as char);
+                        }
+                    }
+                }
+                if decoded.len() >= 4 {
+                    format!("'{decoded}'")
+                } else {
+                    caps[0].to_string()
+                }
+            })
+            .to_string();
+    }
+    if current.contains("chr(") {
+        current = py_chr_chain_regex()
+            .replace_all(&current, |caps: &regex::Captures| {
+                let mut decoded = String::new();
+                for seg in caps[0].split('+') {
+                    if let Some(inner) = seg
+                        .trim()
+                        .strip_prefix("chr(")
+                        .and_then(|r| r.strip_suffix(')'))
+                    {
+                        if let Ok(code) = inner.trim().parse::<u32>() {
+                            if (0x20..=0x7E).contains(&code) {
+                                decoded.push(code as u8 as char);
+                            }
+                        }
+                    }
+                }
+                if decoded.len() >= 4 {
+                    format!("'{decoded}'")
+                } else {
+                    caps[0].to_string()
+                }
+            })
+            .to_string();
+    }
+    current
+}
+
+/// Resolves reversed string pipelines like `echo 'hsab | x/1.2.3.4//:ptth lruc' | rev` or `rev <<< '...'`.
+pub fn decode_rev_strings(line: &str) -> String {
+    if !line.contains("rev") {
+        return line.to_string();
+    }
+    let mut additions = Vec::new();
+    for caps in rev_pipe_regex().captures_iter(line) {
+        let raw = caps.get(2).or_else(|| caps.get(4)).map(|m| m.as_str());
+        if let Some(s) = raw {
+            let reversed: String = s.chars().rev().collect();
+            if !reversed.is_empty() && !line.contains(&reversed) && !additions.contains(&reversed) {
+                additions.push(reversed);
+            }
+        }
+    }
+    if additions.is_empty() {
+        line.to_string()
+    } else {
+        format!("{line} {}", additions.join(" "))
+    }
+}
+
 fn preprocess_line(raw: &str) -> String {
-    let joined = join_quoted_fragments(raw);
+    let ifs_norm = normalize_ifs_and_shell_escapes(raw);
+    let char_decoded = decode_char_codes(&ifs_norm);
+    let joined = join_quoted_fragments(&char_decoded);
     let ansi = decode_ansi_c_quoted(&joined);
     let printf_decoded = decode_printf_escapes(&ansi);
-    resolve_command_substitutions(&printf_decoded)
+    let cmd_sub = resolve_command_substitutions(&printf_decoded);
+    decode_rev_strings(&cmd_sub)
 }
 
 /// Collects simple literal shell variable assignments (`a=cu`, `b="rl"`, `c="ba""sh"`,
-/// `X=$(printf 'cu'; printf 'rl')`).
+/// `X=$(printf 'cu'; printf 'rl')`, and chained `b="${a}tp://..."`).
 pub fn collect_shell_literals(content: &str) -> HashMap<String, String> {
     let mut vars: HashMap<String, String> = HashMap::new();
-    for raw_line in content.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let line = preprocess_line(trimmed);
-        for stmt in split_statements(&line) {
-            let mut s = stmt.trim();
-            for prefix in [
-                "export ",
-                "local ",
-                "readonly ",
-                "declare -x ",
-                "declare ",
-                "typeset ",
-            ] {
-                if let Some(rest) = s.strip_prefix(prefix) {
-                    s = rest.trim_start();
-                    break;
+    for _pass in 0..2 {
+        for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let line = preprocess_line(trimmed);
+            for stmt in split_statements(&line) {
+                let mut s = stmt.trim();
+                for prefix in [
+                    "export ",
+                    "local ",
+                    "readonly ",
+                    "declare -x ",
+                    "declare ",
+                    "typeset ",
+                ] {
+                    if let Some(rest) = s.strip_prefix(prefix) {
+                        s = rest.trim_start();
+                        break;
+                    }
                 }
-            }
-            let Some((lhs, rhs)) = s.split_once('=') else {
-                continue;
-            };
-            let name = lhs.trim();
-            if !is_valid_ident(name) {
-                continue;
-            }
-            if let Some(value) = unquote_literal(rhs) {
-                vars.insert(name.to_string(), value);
+                let Some((lhs, rhs)) = s.split_once('=') else {
+                    continue;
+                };
+                let name = lhs.trim();
+                if !is_valid_ident(name) {
+                    continue;
+                }
+                let expanded_rhs = expand_vars(rhs, &vars);
+                if let Some(value) = unquote_literal(&expanded_rhs) {
+                    vars.insert(name.to_string(), value);
+                }
             }
         }
     }
@@ -685,8 +833,8 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => b - b'A',
             b'a'..=b'z' => b - b'a' + 26,
             b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             _ => return None,
         } as u32;
         acc = (acc << 6) | val;
@@ -697,6 +845,18 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+fn decode_utf16le_printable(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 12 || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        units.push(u16::from_le_bytes([pair[0], pair[1]]));
+    }
+    let text = String::from_utf16(&units).ok()?;
+    printable_text(text.as_bytes())
 }
 
 fn printable_text(bytes: &[u8]) -> Option<String> {
@@ -735,6 +895,21 @@ fn append_decoded_blobs(line: &str) -> String {
     }
     let mut additions: Vec<String> = Vec::new();
 
+    // PowerShell UTF-16LE base64 encoded commands (`-enc` / `-EncodedCommand`)
+    if lower.contains("-enc") || lower.contains("encodedcommand") {
+        for caps in powershell_enc_regex().captures_iter(line).take(2) {
+            if let Some(bytes) = base64_decode(&caps[1]) {
+                if let Some(decoded) =
+                    decode_utf16le_printable(&bytes).or_else(|| printable_text(&bytes))
+                {
+                    if !line.contains(&decoded) && !additions.contains(&decoded) {
+                        additions.push(decoded);
+                    }
+                }
+            }
+        }
+    }
+
     for m in base64_blob_regex().find_iter(line).take(6) {
         let candidate = m.as_str();
         if candidate.chars().all(|c| c.is_ascii_digit()) {
@@ -750,8 +925,15 @@ fn append_decoded_blobs(line: &str) -> String {
         }
     }
 
-    // Hex payloads decoded by tools like `xxd -r -p`
-    if lower.contains("xxd") {
+    // Hex payloads decoded by `xxd`, Python `fromhex`/`unhexlify`, Node `Buffer.from(..., 'hex')`, Perl `pack("H*"...)`
+    let has_hex_decoder = lower.contains("xxd")
+        || lower.contains("fromhex")
+        || lower.contains("unhexlify")
+        || lower.contains("'hex'")
+        || lower.contains("\"hex\"")
+        || lower.contains("pack(\"h*")
+        || lower.contains("pack('h*");
+    if has_hex_decoder {
         for m in hex_blob_regex().find_iter(line).take(3) {
             let hex = m.as_str();
             if hex.len() % 2 != 0 {
@@ -785,11 +967,39 @@ fn append_decoded_blobs(line: &str) -> String {
     format!("{line} {}", additions.join(" "))
 }
 
-/// Returns a line-aligned "shadow" copy of `content` with common obfuscation resolved.
+/// Returns a line-aligned "shadow" copy of `content` with common obfuscation resolved
+/// (including backslash line continuations reconstructed onto the starting line so line numbers stay aligned).
 pub fn deobfuscate_script(content: &str) -> String {
-    let vars = collect_shell_literals(content);
-    let mut out: Vec<String> = Vec::new();
-    for line in content.lines() {
+    let raw_lines: Vec<&str> = content.lines().collect();
+    // Reconstruct backslash-continued lines onto their starting line while keeping total line count identical.
+    let mut logical_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
+    for i in 0..raw_lines.len() {
+        let trimmed_end = raw_lines[i].trim_end();
+        if trimmed_end.ends_with('\\') && !trimmed_end.trim_start().starts_with('#') {
+            let mut combined = trimmed_end.trim_end_matches('\\').to_string();
+            let mut j = i + 1;
+            let mut hops = 0usize;
+            while j < raw_lines.len() && hops < 8 {
+                let next_trimmed = raw_lines[j].trim();
+                combined.push(' ');
+                if next_trimmed.ends_with('\\') {
+                    combined.push_str(next_trimmed.trim_end_matches('\\').trim_end());
+                    j += 1;
+                    hops += 1;
+                } else {
+                    combined.push_str(next_trimmed);
+                    break;
+                }
+            }
+            logical_lines.push(combined);
+        } else {
+            logical_lines.push(raw_lines[i].to_string());
+        }
+    }
+    let joined_for_vars = logical_lines.join("\n");
+    let vars = collect_shell_literals(&joined_for_vars);
+    let mut out: Vec<String> = Vec::with_capacity(logical_lines.len());
+    for line in &logical_lines {
         let preprocessed = preprocess_line(line);
         let expanded = expand_vars(&preprocessed, &vars);
         let decoded = append_decoded_blobs(&expanded);

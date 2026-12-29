@@ -1,5 +1,5 @@
-// aurshield-rules-version: 2
-// AurShield Built-in Linux Malware YARA Rulepack (14 High-Signal Rules)
+// aurshield-rules-version: 3
+// AurShield Built-in Linux Malware YARA Rulepack (24 High-Signal Rules)
 // Drop custom .yar files into ~/.config/aurshield/rules/ to extend automatically.
 
 rule Linux_Bash_History_Wiper {
@@ -172,11 +172,10 @@ rule Linux_Script_Reverse_Shell_Family {
         description_tr = "Python/Perl/PHP/Ruby tabanlı ters kabuk (Reverse Shell) yükü"
         description_en = "Scripting language (Python/Perl/PHP/Ruby) reverse shell payload"
     strings:
-        $py1 = "pty.spawn(\"/bin/sh\")"
-        $py2 = "pty.spawn('/bin/bash')"
+        $py = /pty\.spawn\s*\(\s*["'\[]*\/bin\/(ba|da|z)?sh/i
         $pl = "use Socket;$i="
         $php = "fsockopen("
-        $sh = "exec(\"/bin/sh -i"
+        $sh = /exec\s*\(\s*["']\/bin\/(ba|da)?sh\s+-i/i
     condition:
         any of them
 }
@@ -199,8 +198,8 @@ rule Linux_C2_Framework_Beacon {
     meta:
         id = "YARA014"
         severity = "critical"
-        description_tr = "Saldırı/C2 çerçevesi (Sliver, Meterpreter, gs-netcat) ajanı belirtileri"
-        description_en = "Post-exploitation C2 agent indicators (Sliver, Meterpreter, gs-netcat)"
+        description_tr = "Saldırı/C2 çerçevesi (Sliver, Meterpreter, gs-netcat, Chisel) ajanı belirtileri"
+        description_en = "Post-exploitation C2 agent indicators (Sliver, Meterpreter, gs-netcat, Chisel)"
     strings:
         $a = "gs-netcat"
         $b = "meterpreter" nocase
@@ -208,4 +207,169 @@ rule Linux_C2_Framework_Beacon {
         $d = "chisel client"
     condition:
         any of them
+}
+
+rule EICAR_Standard_Test_Signature {
+    meta:
+        id = "YARA015"
+        severity = "critical"
+        description_tr = "Standart EICAR antivirüs test imzası tespit edildi"
+        description_en = "Standard EICAR antivirus test string matched"
+    strings:
+        $e1 = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$"
+        $e2 = "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+    condition:
+        $e1 and $e2
+}
+
+rule Linux_LD_PRELOAD_Userland_Rootkit {
+    meta:
+        id = "YARA016"
+        severity = "critical"
+        description_tr = "LD_PRELOAD / RTLD_NEXT tabanlı kullanıcı-alanı Linux rootkit kütüphanesi"
+        description_en = "Userland Linux LD_PRELOAD/RTLD_NEXT rootkit library"
+    strings:
+        $dl = "dlsym"
+        $hook1 = "readdir64"
+        $hook2 = "pam_authenticate"
+        $hide1 = "/etc/ld.so.preload"
+        $hide2 = "MAGIC_GID"
+        $hide3 = "hide_pid"
+    condition:
+        $dl and any of ($hook*) and any of ($hide*)
+}
+
+rule Linux_PAM_Backdoor_Tampering {
+    meta:
+        id = "YARA017"
+        severity = "critical"
+        description_tr = "Linux PAM kimlik doğrulama arka kapısı / parola çalma girişimi"
+        description_en = "Linux PAM authentication backdoor or credential interceptor"
+    strings:
+        $pam1 = "pam_unix.so"
+        $pam2 = "pam_exec.so"
+        $act1 = "expose_authtok"
+        $act2 = "pam_get_authtok"
+        $exfil1 = "/tmp/"
+        $exfil2 = "curl "
+        $exfil3 = "backdoor" nocase
+    condition:
+        any of ($pam*) and any of ($act*) and any of ($exfil*)
+}
+
+rule Linux_Evdev_Or_X11_Keylogger {
+    meta:
+        id = "YARA018"
+        severity = "high"
+        description_tr = "Linux klavye girişlerini gizlice kaydeden tuş kaydedici (Keylogger) belirtisi"
+        description_en = "Linux evdev or X11 keylogger input capture indicator"
+    strings:
+        $dev1 = "/dev/input/event"
+        $dev2 = "XRecordEnableContext"
+        $dev3 = "pynput.keyboard"
+        $dev4 = "evdev.InputDevice"
+        $cap1 = "EV_KEY"
+        $cap2 = "KeyPress"
+        $cap3 = "on_press"
+        $cap4 = "keylog" nocase
+    condition:
+        any of ($dev*) and any of ($cap*)
+}
+
+rule Linux_Firefox_And_Crypto_Wallet_Stealer {
+    meta:
+        id = "YARA019"
+        severity = "critical"
+        description_tr = "Firefox şifre veritabanı veya çoklu kripto cüzdan hırsızı (Infostealer)"
+        description_en = "Firefox password database or multi-wallet cryptocurrency infostealer"
+    strings:
+        $ff1 = "key4.db"
+        $ff2 = "logins.json"
+        $w1 = ".electrum"
+        $w2 = ".solana"
+        $w3 = "Exodus"
+        $w4 = ".ssh/id_rsa"
+    condition:
+        ($ff1 and $ff2) or 3 of ($w*)
+}
+
+rule Linux_Python_Obfuscated_Loader {
+    meta:
+        id = "YARA020"
+        severity = "high"
+        description_tr = "Gizlenmiş Python bellek yükleyicisi (base64 + zlib/marshal + exec)"
+        description_en = "Obfuscated Python in-memory loader (base64 + zlib/marshal + exec)"
+    strings:
+        $b64 = "b64decode"
+        $dec1 = "zlib.decompress"
+        $dec2 = "marshal.loads"
+        $dec3 = "lzma.decompress"
+        $run = /\bexec\s*\(/
+    condition:
+        $b64 and any of ($dec*) and $run
+}
+
+rule Linux_PHP_Webshell_Backdoor {
+    meta:
+        id = "YARA021"
+        severity = "critical"
+        description_tr = "Uzaktan komut çalıştıran PHP web kabuğu (Webshell) arka kapısı"
+        description_en = "Remote command execution PHP webshell backdoor"
+    strings:
+        $a = /eval\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/i
+        $b = /(system|shell_exec|passthru)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/i
+        $c = /eval\s*\(\s*base64_decode\s*\(/i
+    condition:
+        any of them
+}
+
+rule Linux_XorDDoS_And_Tsunami_Botnet {
+    meta:
+        id = "YARA022"
+        severity = "critical"
+        description_tr = "Bilinen Linux XorDDoS / Tsunami / Kaiten DDoS botnet zararlısı"
+        description_en = "Known Linux XorDDoS / Tsunami / Kaiten DDoS botnet malware"
+    strings:
+        $a = "BB2FA36AAA9541F0"
+        $b = "SYNFLOOD"
+        $c = "UDPFLOOD"
+        $d = "TSUNAMI"
+        $e = "/etc/init.d/DbSecuritySpt"
+    condition:
+        $a or $e or 2 of ($b, $c, $d)
+}
+
+rule Linux_PostExploit_Implant_Frameworks {
+    meta:
+        id = "YARA023"
+        severity = "critical"
+        description_tr = "Gelişmiş saldırı/sızma çerçevesi (CobaltStrike, Havoc, Mythic/Poseidon, Ligolo) ajanı"
+        description_en = "Advanced post-exploitation implant framework indicator (CobaltStrike/Havoc/Mythic/Ligolo)"
+    strings:
+        $a = "havoc_agent" nocase
+        $b = "mythic_agent" nocase
+        $c = "ligolo-ng" nocase
+        $d = "beacon_linux" nocase
+        $e = "cobaltstrike" nocase
+    condition:
+        any of them
+}
+
+rule Linux_Ransomware_Encryption_Loop {
+    meta:
+        id = "YARA024"
+        severity = "critical"
+        description_tr = "Toplu dosya şifreleme döngüsü (Fidye yazılımı / Ransomware)"
+        description_en = "Bulk user file encryption routine (Ransomware behavior)"
+    strings:
+        $enc1 = "Fernet("
+        $enc2 = "AES.new("
+        $enc3 = "openssl enc -aes-256-cbc" nocase
+        $walk1 = "os.walk("
+        $walk2 = "readdirSync("
+        $ext1 = ".encrypted" nocase
+        $ext2 = ".locked" nocase
+        $ext3 = "README_DECRYPT" nocase
+    condition:
+        any of ($enc*) and any of ($walk*) and any of ($ext*)
 }

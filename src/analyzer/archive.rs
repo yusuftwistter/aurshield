@@ -8,7 +8,9 @@ use tar::Archive;
 use thiserror::Error;
 
 const MAX_BINARY_SCAN_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB cap per binary
-const MAX_TOTAL_ARCHIVE_ELF_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB decompressed ELF budget per archive during sweeps
+const MAX_SCRIPT_SCAN_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB cap per script inside archives
+const MAX_TOTAL_ARCHIVE_SCAN_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB decompressed budget per archive (zip-bomb guard)
+const MAX_ARCHIVE_ENTRIES: usize = 500;
 
 #[derive(Debug, Error)]
 pub enum ArchiveError {
@@ -18,13 +20,29 @@ pub enum ArchiveError {
     UnsupportedFormat(String),
 }
 
-/// Inspects a built Arch `.pkg.tar.zst` or `.pkg.tar` archive (full single-package scan).
+/// Returns `true` for any archive format AurShield can inspect in depth
+/// (Arch `.pkg.tar.zst`, `.tar.zst`, `.tar.gz`/`.tgz`, `.tar`, `.zip`, `.jar`, `.apk`, `.whl`).
+pub fn is_supported_archive_name(fname: &str) -> bool {
+    let lower = fname.to_ascii_lowercase();
+    lower.ends_with(".pkg.tar.zst")
+        || lower.ends_with(".tar.zst")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".pkg.tar")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".zip")
+        || lower.ends_with(".jar")
+        || lower.ends_with(".apk")
+        || lower.ends_with(".whl")
+}
+
+/// Inspects a built Arch `.pkg.tar.zst`, `.tar.gz`, `.zip`, or `.tar` archive (full single-archive scan).
 pub fn analyze_package_archive(path: &Path) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
     let never_cancel = AtomicBool::new(false);
     analyze_package_archive_internal(path, &never_cancel, false, true)
 }
 
-/// Fast sweep variant for multi-file antivirus walks: checks `cancel_flag` on every tar entry,
+/// Fast sweep variant for multi-file antivirus walks: checks `cancel_flag` on every entry,
 /// skips duplicate SHA-256 hashing when already verified by the caller, and avoids spawning slow
 /// cold `clamscan` per archive (still uses instant `clamdscan` daemon when active).
 pub fn analyze_package_archive_for_sweep(
@@ -45,15 +63,25 @@ fn analyze_package_archive_internal(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("package");
+    let lower = filename.to_ascii_lowercase();
 
     let file = File::open(path)?;
 
     let (entries, mut findings) =
-        if filename.ends_with(".pkg.tar.zst") || filename.ends_with(".tar.zst") {
+        if lower.ends_with(".pkg.tar.zst") || lower.ends_with(".tar.zst") {
             let decoder = zstd::stream::read::Decoder::new(file)?;
             scan_tar_archive(Archive::new(decoder), cancel_flag)?
-        } else if filename.ends_with(".pkg.tar") || filename.ends_with(".tar") {
+        } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+            let decoder = flate2::read::GzDecoder::new(file);
+            scan_tar_archive(Archive::new(decoder), cancel_flag)?
+        } else if lower.ends_with(".pkg.tar") || lower.ends_with(".tar") {
             scan_tar_archive(Archive::new(file), cancel_flag)?
+        } else if lower.ends_with(".zip")
+            || lower.ends_with(".jar")
+            || lower.ends_with(".apk")
+            || lower.ends_with(".whl")
+        {
+            scan_zip_archive(file, cancel_flag)?
         } else {
             return Err(ArchiveError::UnsupportedFormat(filename.to_string()));
         };
@@ -114,6 +142,180 @@ fn is_aurshield_self_binary_entry(norm_path: &str) -> bool {
     )
 }
 
+fn is_scannable_archive_script(norm_path: &str) -> bool {
+    let fname = Path::new(norm_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(norm_path);
+    let lower = fname.to_ascii_lowercase();
+    fname == "PKGBUILD"
+        || fname == ".INSTALL"
+        || lower.ends_with(".sh")
+        || lower.ends_with(".bash")
+        || lower.ends_with(".zsh")
+        || lower.ends_with(".fish")
+        || lower.ends_with(".install")
+        || lower.ends_with(".py")
+        || lower.ends_with(".pyw")
+        || lower.ends_with(".pl")
+        || lower.ends_with(".rb")
+        || lower.ends_with(".php")
+        || lower.ends_with(".js")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".ps1")
+        || lower.ends_with(".bat")
+        || lower.ends_with(".cmd")
+        || lower.ends_with(".vbs")
+        || lower.ends_with(".desktop")
+        || lower.ends_with(".service")
+        || lower.ends_with(".timer")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".com")
+}
+
+/// Scans an extracted archive member byte buffer (ELF, PE, script, EICAR, SHA-256, YARA, IOCs).
+fn inspect_archive_member_bytes(
+    norm_path: &str,
+    buf: &[u8],
+    is_install_hook: bool,
+    target_vec: &mut Vec<Finding>,
+    exact_sig_vec: &mut Vec<Finding>,
+) {
+    let label = format!("/{norm_path}");
+
+    // 1. Exact SHA-256 + EICAR signature checks (never suppressed)
+    let sha = crate::analyzer::threat_intel::sha256_bytes(buf);
+    if let Some(hit) = crate::analyzer::sig_db::check_file_hash_local(&label, &sha) {
+        exact_sig_vec.push(hit);
+    } else if let Some(eicar) = crate::analyzer::sig_db::check_eicar_bytes(&label, buf) {
+        exact_sig_vec.push(eicar);
+    }
+
+    // 2. ELF binary deep scan
+    if buf.len() >= 4 && &buf[..4] == b"\x7fELF" {
+        target_vec.extend(scan_elf_bytes(norm_path, buf));
+        for f in crate::analyzer::elf_deep::analyze_elf_deep(&label, buf) {
+            if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
+                target_vec.push(f);
+            }
+        }
+        let head = &buf[..buf.len().min(1024 * 1024)];
+        target_vec.extend(crate::analyzer::sig_db::check_text_iocs_local(
+            &label,
+            &String::from_utf8_lossy(head),
+        ));
+        target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(&label, buf));
+        return;
+    }
+
+    // 3. Windows PE binary (MZ) scan inside archives
+    if buf.len() >= 64 && &buf[..2] == b"MZ" {
+        let head = &buf[..buf.len().min(1024 * 1024)];
+        target_vec.extend(crate::analyzer::sig_db::check_text_iocs_local(
+            &label,
+            &String::from_utf8_lossy(head),
+        ));
+        target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(&label, buf));
+        return;
+    }
+
+    // 4. Text / Script / Config / Shebang member scan
+    let has_shebang = buf.len() >= 2 && buf[0] == b'#' && buf[1] == b'!';
+    let looks_text = !buf[..buf.len().min(512)].contains(&0);
+    if (is_scannable_archive_script(norm_path) || has_shebang) && looks_text {
+        if let Ok(text) = std::str::from_utf8(buf) {
+            target_vec.extend(scan_script_content(&label, text, is_install_hook));
+            let shadow = crate::analyzer::deobfuscate::deobfuscate_script(text);
+            target_vec.extend(crate::analyzer::sig_db::check_text_iocs_local(
+                &label, &shadow,
+            ));
+            target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
+                &label,
+                text.as_bytes(),
+            ));
+            if shadow != text {
+                for f in crate::analyzer::yara_rules::scan_bytes_with_yara(&label, shadow.as_bytes())
+                {
+                    let already = target_vec
+                        .iter()
+                        .any(|e| e.rule_id == f.rule_id && e.file == f.file);
+                    if !already {
+                        target_vec.push(f);
+                    }
+                }
+            }
+        }
+    } else if buf.len() <= 512 * 1024 {
+        // Small unknown binary member: still check YARA rules
+        target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(&label, buf));
+    }
+}
+
+fn scan_zip_archive(
+    file: File,
+    cancel_flag: &AtomicBool,
+) -> Result<(Vec<String>, Vec<Finding>), ArchiveError> {
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| ArchiveError::UnsupportedFormat(format!("ZIP okunamadı: {e}")))?;
+
+    let mut findings = Vec::new();
+    let mut scanned_entries = Vec::new();
+    let mut total_bytes_scanned: u64 = 0;
+
+    let entry_limit = zip.len().min(MAX_ARCHIVE_ENTRIES);
+    for idx in 0..entry_limit {
+        if cancel_flag.load(Ordering::Relaxed)
+            || total_bytes_scanned >= MAX_TOTAL_ARCHIVE_SCAN_BYTES
+        {
+            break;
+        }
+        let Ok(mut entry) = zip.by_index(idx) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let raw_name = entry.name().to_string();
+        let norm_path = raw_name
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
+        let size = entry.size();
+        if size == 0 || size > MAX_BINARY_SCAN_BYTES {
+            continue;
+        }
+        let budget_left = MAX_TOTAL_ARCHIVE_SCAN_BYTES.saturating_sub(total_bytes_scanned);
+        if size > budget_left {
+            continue;
+        }
+        // Skip huge non-binary/non-script assets inside zips
+        let cap = if is_scannable_archive_script(&norm_path) {
+            MAX_SCRIPT_SCAN_BYTES
+        } else {
+            MAX_BINARY_SCAN_BYTES
+        };
+        if size > cap {
+            continue;
+        }
+
+        let mut buf = Vec::with_capacity(size.min(cap) as usize);
+        if entry.by_ref().take(cap + 1).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+            if buf.len() as u64 > cap {
+                continue;
+            }
+            total_bytes_scanned += buf.len() as u64;
+            scanned_entries.push(format!("/{norm_path}"));
+            let mut exact = Vec::new();
+            inspect_archive_member_bytes(&norm_path, &buf, false, &mut findings, &mut exact);
+            findings.extend(exact);
+        }
+    }
+
+    Ok((scanned_entries, findings))
+}
+
 fn scan_tar_archive<R: Read>(
     mut archive: Archive<R>,
     cancel_flag: &AtomicBool,
@@ -122,15 +324,20 @@ fn scan_tar_archive<R: Read>(
     let mut self_binary_heuristic_findings = Vec::new();
     let mut scanned_entries = Vec::new();
     let mut confirmed_aurshield_self_pkg = false;
-    let mut total_elf_bytes_scanned: u64 = 0;
+    let mut total_bytes_scanned: u64 = 0;
+    let mut entries_seen = 0usize;
 
     for entry_res in archive.entries()? {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if cancel_flag.load(Ordering::Relaxed) || entries_seen >= MAX_ARCHIVE_ENTRIES {
             break;
         }
+        entries_seen += 1;
         let mut entry = entry_res?;
         let path_cow = entry.path()?.to_string_lossy().to_string();
-        let norm_path = path_cow.trim_start_matches("./").trim_start_matches('/').to_string();
+        let norm_path = path_cow
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
         let mode = entry.header().mode().unwrap_or(0);
         let size = entry.header().size().unwrap_or(0);
 
@@ -150,8 +357,13 @@ fn scan_tar_archive<R: Read>(
             let mut script = String::new();
             let _ = entry.read_to_string(&mut script);
             findings.extend(scan_script_content(".INSTALL", &script, true));
+            let shadow = crate::analyzer::deobfuscate::deobfuscate_script(&script);
             findings.extend(crate::analyzer::sig_db::check_text_iocs_local(
-                ".INSTALL", &script,
+                ".INSTALL", &shadow,
+            ));
+            findings.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
+                ".INSTALL",
+                shadow.as_bytes(),
             ));
             continue;
         }
@@ -210,8 +422,14 @@ fn scan_tar_archive<R: Read>(
                 rule_id: "AS504".to_string(),
                 severity: Severity::High,
                 category: Category::ArchiveArtifact,
-                title_tr: format!("Paket içinde SUID/SGID yetkili dosya: /{norm_path} (mode {:o})", mode),
-                title_en: format!("SUID/SGID binary inside package: /{norm_path} (mode {:o})", mode),
+                title_tr: format!(
+                    "Paket içinde SUID/SGID yetkili dosya: /{norm_path} (mode {:o})",
+                    mode
+                ),
+                title_en: format!(
+                    "SUID/SGID binary inside package: /{norm_path} (mode {:o})",
+                    mode
+                ),
                 explanation_tr: "Bu dosya kurulduğunda root veya yükseltilmiş grup yetkisiyle çalışacaktır. Uygulama için gerçekten gerekli olduğundan emin olun.".to_string(),
                 explanation_en: "File carries SUID/SGID privilege bits and will run with elevated privileges.".to_string(),
                 file: Some(format!("/{norm_path}")),
@@ -221,43 +439,52 @@ fn scan_tar_archive<R: Read>(
             });
         }
 
-        // 4. Scan executable ELF binaries for high-signal malicious strings & local signatures
+        // 4. Scan executable ELF binaries, scripts, desktop entries, systemd units, PE files, and EICAR inside archive
         if entry.header().entry_type().is_file()
-            && size >= 64
+            && size > 0
             && size <= MAX_BINARY_SCAN_BYTES
-            && total_elf_bytes_scanned + size <= MAX_TOTAL_ARCHIVE_ELF_BYTES
+            && total_bytes_scanned + size <= MAX_TOTAL_ARCHIVE_SCAN_BYTES
         {
             let mut magic = [0u8; 4];
-            if entry.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF" {
-                total_elf_bytes_scanned += size;
+            let n = entry.read(&mut magic).unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let is_elf = n >= 4 && magic == *b"\x7fELF";
+            let is_pe = n >= 2 && magic[0] == b'M' && magic[1] == b'Z';
+            let is_shebang = n >= 2 && magic[0] == b'#' && magic[1] == b'!';
+            let is_script = is_scannable_archive_script(&norm_path) || is_shebang;
+            let should_read = is_elf
+                || is_pe
+                || (is_script && size <= MAX_SCRIPT_SCAN_BYTES)
+                || size <= 64 * 1024;
+            if should_read {
+                total_bytes_scanned += size;
                 scanned_entries.push(format!("/{norm_path}"));
                 let mut buf = Vec::with_capacity(size as usize);
-                buf.extend_from_slice(&magic);
+                buf.extend_from_slice(&magic[..n]);
                 if entry.read_to_end(&mut buf).is_ok() {
-                    let elf_label = format!("/{norm_path}");
-                    let elf_sha = crate::analyzer::threat_intel::sha256_bytes(&buf);
-                    if let Some(hit) =
-                        crate::analyzer::sig_db::check_file_hash_local(&elf_label, &elf_sha)
-                    {
-                        findings.push(hit);
-                    }
-                    // AurShield's own compiled binaries embed YARA/rootkit/miner detection literals in .rodata;
-                    // defer heuristic findings on self-binary paths and drop them only if .PKGINFO verifies AurShield.
-                    let target_vec = if is_aurshield_self_binary_entry(&norm_path) {
-                        &mut self_binary_heuristic_findings
+                    let is_self_bin = is_aurshield_self_binary_entry(&norm_path)
+                        || norm_path == "usr/share/aurshield/rules/arch_linux_threats.yar";
+                    let mut exact_sigs = Vec::new();
+                    if is_self_bin {
+                        inspect_archive_member_bytes(
+                            &norm_path,
+                            &buf,
+                            false,
+                            &mut self_binary_heuristic_findings,
+                            &mut exact_sigs,
+                        );
                     } else {
-                        &mut findings
-                    };
-                    target_vec.extend(scan_elf_bytes(&norm_path, &buf));
-                    for f in crate::analyzer::elf_deep::analyze_elf_deep(&elf_label, &buf) {
-                        // Avoid duplicate reports with AS505/AS506/AS507
-                        if !matches!(f.rule_id.as_str(), "ELF001" | "ELF002" | "ELF003") {
-                            target_vec.push(f);
-                        }
+                        inspect_archive_member_bytes(
+                            &norm_path,
+                            &buf,
+                            false,
+                            &mut findings,
+                            &mut exact_sigs,
+                        );
                     }
-                    target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(
-                        &elf_label, &buf,
-                    ));
+                    findings.extend(exact_sigs);
                 }
             }
         }
@@ -290,7 +517,12 @@ fn scan_elf_bytes(norm_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    if contains(b"stratum+tcp://") || contains(b"xmrig") {
+    if contains(b"stratum+tcp://")
+        || contains(b"stratum+ssl://")
+        || contains(b"xmrig")
+        || contains(b"XMRig")
+        || contains(b"kdevtmpfsi")
+    {
         findings.push(Finding {
             rule_id: "AS506".to_string(),
             severity: Severity::Critical,
@@ -306,7 +538,6 @@ fn scan_elf_bytes(norm_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // Infostealer heuristic: browser credential DB + master key file referenced together
     if contains(b"Login Data") && contains(b"Local State") && contains(b"Google/Chrome") {
         findings.push(Finding {
             rule_id: "AS507".to_string(),
