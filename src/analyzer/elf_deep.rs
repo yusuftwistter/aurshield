@@ -365,6 +365,8 @@ fn is_known_runtime_shared_lib(display_path: &str) -> bool {
         "libchromium",
         "libnode",
         "libvulkan",
+        "libvk_swiftshader",
+        "libglesv2",
         "libglx",
         "libegl",
         "libnvidia",
@@ -375,6 +377,17 @@ fn is_known_runtime_shared_lib(display_path: &str) -> bool {
         "libqt",
         "libllvm",
         "libclang",
+        "liblldb",
+        "libperfetto",
+        "libjvm",
+        "libpython",
+        "libsqlite",
+        "libcrypto",
+        "libssl",
+        "libcurl",
+        "libnss",
+        "libnspr",
+        "libicu",
         "libstdc++",
         "libc.so",
         "libdl.so",
@@ -391,6 +404,136 @@ fn is_known_runtime_shared_lib(display_path: &str) -> bool {
         && (fname.starts_with("libfakeroot") || fname.starts_with("libeatmydata"))
 }
 
+/// Returns `true` for legitimate runtimes/system tools (e.g. OpenJDK/JetBrains `libjvm.so`,
+/// dynamic loader `ld-linux`, sanitizers, `strace`/`gdb`) that read `/etc/ld.so.preload` strictly
+/// for crash diagnostics (`hs_err_pid.log`) or dynamic linking rather than rootkit installation.
+pub fn is_legitimate_preload_inspector(display_path: &str, bytes: &[u8]) -> bool {
+    let trimmed = display_path.trim();
+    if trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+        || trimmed.starts_with("/home/")
+        || trimmed.starts_with("/root/")
+    {
+        return false;
+    }
+    let fname = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // OpenJDK / JetBrains Runtime `libjvm.so`: verifies JVM diagnostic markers in binary bytes
+    if fname == "libjvm.so" || fname.starts_with("libjvm.so.") {
+        let is_jvm = memchr::memmem::find(bytes, b"hs_err_pid").is_some()
+            || memchr::memmem::find(bytes, b"Java HotSpot").is_some()
+            || memchr::memmem::find(bytes, b"OpenJDK").is_some()
+            || bytes.len() >= 10 * 1024 * 1024;
+        if is_jvm {
+            return true;
+        }
+    }
+    has_trusted_system_install_root(trimmed)
+        && (fname.starts_with("ld-linux")
+            || fname.starts_with("libc.so")
+            || fname.starts_with("libasan")
+            || fname.starts_with("libtsan")
+            || fname.starts_with("libubsan")
+            || matches!(fname.as_str(), "strace" | "ltrace" | "gdb" | "systemd"))
+}
+
+/// Returns `true` for legitimate compilers, debuggers, emulators, JVM/LLVM/Android SDK tools,
+/// browsers, and container/sandbox runtimes under trusted package paths that legitimately use
+/// `memfd_create` + `fexecve`/`execveat` for anonymous shared memory, JIT, or sandboxed child launch.
+pub fn is_legitimate_memfd_runtime(display_path: &str, bytes: &[u8]) -> bool {
+    if is_legitimate_sandbox_binary(display_path) {
+        return true;
+    }
+    let trimmed = display_path.trim();
+    if trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+        || trimmed.starts_with("/home/")
+        || trimmed.starts_with("/root/")
+    {
+        return false;
+    }
+    if !has_trusted_system_install_root(trimmed) {
+        return false;
+    }
+    let fname = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const KNOWN_RUNTIME_PREFIXES: &[&str] = &[
+        "lldb",
+        "gdb",
+        "trace_processor",
+        "trace-processor",
+        "perfetto",
+        "emulator",
+        "qemu",
+        "libjvm",
+        "java",
+        "clang",
+        "lld",
+        "llvm",
+        "rustc",
+        "cargo",
+        "node",
+        "electron",
+        "chromium",
+        "chrome",
+        "mksdcard",
+        "adb",
+        "fastboot",
+        "aapt",
+        "d8",
+        "dexdump",
+        "sqlite",
+        "valgrind",
+        "rr",
+        "python",
+        "perl",
+        "ruby",
+        "go",
+        "libclang",
+        "liblldb",
+        "libperfetto",
+        "libcef",
+        "libv8",
+    ];
+    if KNOWN_RUNTIME_PREFIXES.iter().any(|p| fname.starts_with(p)) {
+        return true;
+    }
+    // Packaged SDK/IDE native helper under `/opt/` or `/usr/lib/` containing authentic LLVM/Android/Perfetto/JetBrains markers
+    let has_sdk_marker = memchr::memmem::find(bytes, b"perfetto").is_some()
+        || memchr::memmem::find(bytes, b"LLVM").is_some()
+        || memchr::memmem::find(bytes, b"Android").is_some()
+        || memchr::memmem::find(bytes, b"Chromium").is_some()
+        || memchr::memmem::find(bytes, b"JetBrains").is_some()
+        || memchr::memmem::find(bytes, b"OpenJDK").is_some();
+    has_sdk_marker && bytes.len() >= 1024 * 1024
+}
+
+/// Verifies authentic Chromium/Electron Crashpad handler binary content via its distinctive CLI flags,
+/// while strictly rejecting any binary containing code-injection write primitives (`PTRACE_POKETEXT`)
+/// or rootkit/miner indicators.
+fn is_authentic_crashpad_binary(bytes: &[u8]) -> bool {
+    let has = |needle: &[u8]| memchr::memmem::find(bytes, needle).is_some();
+    if has(b"PTRACE_POKETEXT")
+        || has(b"PTRACE_POKEDATA")
+        || has(b"/etc/ld.so.preload")
+        || has(b"stratum+tcp://")
+        || has(b"xmrig")
+    {
+        return false;
+    }
+    has(b"--monitor-self")
+        && has(b"--database=")
+        && (has(b"--annotation=") || has(b"--metrics-dir=") || has(b"crashpad"))
+}
+
 /// Performs deep heuristic analysis on an ELF binary or AppImage byte buffer:
 /// - Packer / obfuscation detection (UPX + `.text` section Shannon entropy + PyInstaller/AppImage recognition)
 /// - Fileless execution (`memfd_create` + `fexecve` / `/proc/self/fd/`)
@@ -404,8 +547,8 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
     let elf = parse_elf_structure(bytes);
 
-    // 1. /etc/ld.so.preload userland rootkit reference
-    if contains(b"/etc/ld.so.preload") {
+    // 1. /etc/ld.so.preload userland rootkit reference (exempt OpenJDK `libjvm.so` crash diagnostics & glibc)
+    if contains(b"/etc/ld.so.preload") && !is_legitimate_preload_inspector(display_path, bytes) {
         findings.push(Finding {
             rule_id: "ELF001".to_string(),
             severity: Severity::Critical,
@@ -421,18 +564,39 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 2. Cryptominer binary indicators (case-sensitive fast paths + common uppercase variants)
-    if contains(b"stratum+tcp://")
+    // 2. Cryptominer binary indicators (unconditional on stratum URLs & kdevtmpfsi;
+    //    require non-IDE/browser binary or mining pool/algo co-occurrence for bare miner names
+    //    so multi-MB Electron/IDE/AI binaries mentioning `xmrig` in docs/rules do not false-positive).
+    let strong_miner = contains(b"stratum+tcp://")
         || contains(b"stratum+ssl://")
         || contains(b"STRATUM+TCP://")
-        || contains(b"xmrig")
+        || contains(b"kdevtmpfsi")
+        || (contains(b"randomx") && contains(b"stratum"));
+    let miner_name_hit = contains(b"xmrig")
         || contains(b"XMRig")
         || contains(b"XMRIG")
-        || contains(b"kdevtmpfsi")
         || contains(b"cpuminer")
         || contains(b"lolMiner")
-        || contains(b"nbminer")
-        || (contains(b"randomx") && contains(b"stratum"))
+        || contains(b"nbminer");
+    let has_mining_context = contains(b"stratum")
+        || contains(b"randomx")
+        || contains(b"RandomX")
+        || contains(b"cryptonight")
+        || contains(b"CryptoNight")
+        || contains(b"donate-level")
+        || contains(b"rx/0")
+        || contains(b"hashrate");
+    let is_packaged_large_binary =
+        bytes.len() >= 4 * 1024 * 1024 && has_trusted_system_install_root(display_path);
+    let is_giant_ide_or_browser_runtime = bytes.len() > 20 * 1024 * 1024
+        && (contains(b"Electron")
+            || contains(b"Chromium")
+            || contains(b"V8 ")
+            || contains(b"OpenJDK"));
+    if strong_miner
+        || (miner_name_hit
+            && ((!is_giant_ide_or_browser_runtime && !is_packaged_large_binary)
+                || has_mining_context))
     {
         findings.push(Finding {
             rule_id: "ELF002".to_string(),
@@ -481,7 +645,7 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     // 4. Fileless in-memory execution (`memfd_create` paired with `fexecve` or `execveat`).
     if contains(b"memfd_create")
         && (contains(b"fexecve") || contains(b"execveat"))
-        && !is_legitimate_sandbox_binary(display_path)
+        && !is_legitimate_memfd_runtime(display_path, bytes)
     {
         findings.push(Finding {
             rule_id: "ELF004".to_string(),
@@ -504,14 +668,14 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         && (contains(b"/proc/%d/mem") || contains(b"PTRACE_POKETEXT") || contains(b"PTRACE_POKEDATA")))
         || (contains(b"process_vm_writev") && contains(b"ptrace"));
     if has_mem_write_primitive {
-        if is_legitimate_debugger_or_crash_reporter(display_path) {
+        if is_legitimate_debugger_or_crash_reporter(display_path, bytes) {
             findings.push(Finding {
                 rule_id: "ELF008".to_string(),
                 severity: Severity::Info,
                 category: Category::PrivilegeEscalation,
                 title_tr: format!("Hata ayıklayıcı / çökme toplayıcı ptrace kullanımı: {display_path}"),
                 title_en: format!("Legitimate debugger or crash handler ptrace usage: {display_path}"),
-                explanation_tr: "Bu dosya bilinen bir hata ayıklayıcı veya Electron/Chromium çökme toplayıcısıdır (chrome_crashpad_handler / gdb / strace); bellek enjeksiyonu değil bilgilendirmedir.".to_string(),
+                explanation_tr: "Bu dosya bilinen bir hata ayıklayıcı veya Electron/Chromium çökme toplayıcısıdır (chrome_crashpad_handler / gdb / lldb-server); bellek enjeksiyonu değil bilgilendirmedir.".to_string(),
                 explanation_en: "Recognized debugger or Chromium/Electron crash reporter using ptrace legitimately (informational).".to_string(),
                 file: Some(display_path.to_string()),
                 line: None,
@@ -558,32 +722,35 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     // 7. Userland LD_PRELOAD shared-library rootkit (`ELF010`):
     //    - Must be a true shared library (`ET_DYN` WITHOUT `PT_INTERP` and WITHOUT `DF_1_PIE`,
     //      excluding both dynamic PIE and static-PIE executables such as `uv` & `chrome_crashpad_handler`).
-    //    - Exempt known large runtime libraries (`libflutter_linux_gtk.so`, `libcef.so`, `libasan.so`, `libjemalloc.so`, etc.) unless `/etc/ld.so.preload` is embedded.
-    //    - When `.dynsym` is present: exporting hooked libc/PAM symbols alongside `dlsym` is sufficient
-    //      (note: `RTLD_NEXT` is a C macro `(void*)-1L` and does NOT appear as ASCII in compiled `.so` binaries).
+    //    - Exempt known runtime libraries (`libflutter_linux_gtk.so`, `libcef.so`, `libvk_swiftshader.so`, etc.) unless `/etc/ld.so.preload` is embedded.
+    //    - When `.dynsym` is present: exporting high-signal rootkit hooks (`readdir*`, `getdents*`, `__lxstat*`, `pam_authenticate`)
+    //      OR >=2 generic I/O hooks (`open*`, `stat`, `lstat`, `accept`) alongside `dlsym` triggers `ELF010` Critical
+    //      (note: `RTLD_NEXT` is a C macro `(void*)-1L` and is NOT required as ASCII).
     let has_so_name = display_path.to_ascii_lowercase().contains(".so");
     let is_true_shared_lib =
         elf.is_elf && elf.e_type == 3 && !elf.has_pt_interp && !elf.is_pie_executable;
     let is_known_runtime =
         is_known_runtime_shared_lib(display_path) && !contains(b"/etc/ld.so.preload");
     if is_true_shared_lib && !is_known_runtime && (contains(b"dlsym") || contains(b"__libc_dlsym")) {
-        const HOOKED_EXPORTS: &[&str] = &[
+        const HIGH_SIGNAL_HOOKS: &[&str] = &[
             "readdir",
             "readdir64",
+            "getdents",
+            "getdents64",
+            "__lxstat",
+            "__lxstat64",
+            "__xstat",
+            "pam_authenticate",
+            "pam_sm_authenticate",
+        ];
+        const GENERIC_IO_HOOKS: &[&str] = &[
             "open",
             "openat",
             "open64",
             "openat64",
-            "__lxstat",
-            "__lxstat64",
-            "__xstat",
             "lstat",
             "stat",
             "accept",
-            "getdents",
-            "getdents64",
-            "pam_authenticate",
-            "pam_sm_authenticate",
         ];
         let has_preload_or_hide_marker = contains(b"/etc/ld.so.preload")
             || contains(b"hide_pid")
@@ -593,19 +760,27 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         let reasonable_rootkit_size = bytes.len() <= 8 * 1024 * 1024;
 
         let matched_export: Option<String> = if elf.has_dynsym_table {
-            // Real compiled ELF: check ACTUAL exported libc/PAM hook symbols (defined in .dynsym, not imports)
-            let exported_hooks: Vec<&str> = elf
+            let high_hooks: Vec<&str> = elf
                 .exported_dyn_symbols
                 .iter()
                 .map(String::as_str)
-                .filter(|sym| HOOKED_EXPORTS.contains(sym))
+                .filter(|sym| HIGH_SIGNAL_HOOKS.contains(sym))
                 .collect();
-            if !exported_hooks.is_empty()
-                && (reasonable_rootkit_size || contains(b"/etc/ld.so.preload"))
-            {
+            let generic_hooks: Vec<&str> = elf
+                .exported_dyn_symbols
+                .iter()
+                .map(String::as_str)
+                .filter(|sym| GENERIC_IO_HOOKS.contains(sym))
+                .collect();
+            let triggered = !high_hooks.is_empty()
+                || generic_hooks.len() >= 2
+                || (!generic_hooks.is_empty() && has_preload_or_hide_marker);
+            if triggered && (reasonable_rootkit_size || contains(b"/etc/ld.so.preload")) {
+                let mut all_hooks = high_hooks;
+                all_hooks.extend(generic_hooks);
                 Some(format!(
                     "dlsym + .dynsym exported hooks: {}",
-                    exported_hooks.join(", ")
+                    all_hooks.join(", ")
                 ))
             } else {
                 None
@@ -795,13 +970,15 @@ fn has_trusted_system_install_root(path: &str) -> bool {
         "/usr/lib/",
         "/usr/lib32/",
         "/usr/libexec/",
+        "/usr/share/",
         "/opt/",
     ];
     TRUSTED_ROOTS.iter().any(|r| path.starts_with(r))
 }
 
 /// Verifies on Arch Linux that an existing on-disk file is owned by a pacman package AND
-/// has not been altered relative to the package's mtree manifest (hash/size/mtime).
+/// has not suffered a content/size integrity mismatch (MD5/SHA256/Size/Type mismatch — ignoring
+/// benign mtime/permissions/UID/GID repackaging noise).
 /// When `pacman` is not installed (e.g. non-Arch test hosts) or the path is synthetic, returns `None`.
 fn verify_pacman_owned_and_unmodified(path: &str) -> Option<bool> {
     if !std::path::Path::new(path).is_file() {
@@ -824,7 +1001,7 @@ fn verify_pacman_owned_and_unmodified(path: &str) -> Option<bool> {
     if pkg.is_empty() {
         return Some(false);
     }
-    // Verify package mtree integrity for this specific file (hash/size check)
+    // Verify package mtree content/size integrity for this specific file
     if let Ok(chk) = std::process::Command::new("pacman")
         .args(["-Qkk", &pkg])
         .output()
@@ -835,8 +1012,16 @@ fn verify_pacman_owned_and_unmodified(path: &str) -> Option<bool> {
                 String::from_utf8_lossy(&chk.stdout),
                 String::from_utf8_lossy(&chk.stderr)
             );
-            // Only reject if THIS exact path failed mtree verification (ignore unrelated config files)
-            if combined.lines().any(|l| l.contains(path) && (l.contains("mismatch") || l.contains("modified") || l.contains("MD5") || l.contains("SHA256") || l.contains("Size"))) {
+            // Reject ONLY real content/size tampering (SHA256/MD5/Size/Type mismatch), NOT mtime/permissions
+            if combined.lines().any(|l| {
+                let ll = l.to_ascii_lowercase();
+                l.contains(path)
+                    && (ll.contains("sha256")
+                        || ll.contains("md5")
+                        || ll.contains("size mismatch")
+                        || ll.contains("boyut uyuşmuyor")
+                        || ll.contains("type mismatch"))
+            }) {
                 return Some(false);
             }
         }
@@ -844,15 +1029,34 @@ fn verify_pacman_owned_and_unmodified(path: &str) -> Option<bool> {
     Some(true)
 }
 
-fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
+fn is_legitimate_debugger_or_crash_reporter(display_path: &str, bytes: &[u8]) -> bool {
     let trimmed = display_path.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("/tmp/")
         || trimmed.starts_with("/var/tmp/")
         || trimmed.starts_with("/dev/shm/")
-        || trimmed.starts_with("/home/")
-        || trimmed.starts_with("/root/")
     {
+        return false;
+    }
+
+    let raw_name = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Authentic Chromium/Electron Crashpad binary verified by binary content flags
+    // (`--monitor-self` + `--database=` + no PTRACE_POKETEXT/rootkit markers) — works cleanly
+    // for AppImages, /opt/balenaEtcher, and local Electron bundles while rejecting spoofed binaries.
+    if (raw_name == "chrome_crashpad_handler"
+        || raw_name == "crashpad_handler"
+        || raw_name.ends_with("crashpad_handler"))
+        && is_authentic_crashpad_binary(bytes)
+    {
+        return true;
+    }
+
+    if trimmed.starts_with("/home/") || trimmed.starts_with("/root/") {
         return false;
     }
 
@@ -861,7 +1065,8 @@ fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
         let norm_inner = inner.trim_start_matches('/');
         let in_pkg_layout = norm_inner.starts_with("opt/")
             || norm_inner.starts_with("usr/lib/")
-            || norm_inner.starts_with("usr/lib32/");
+            || norm_inner.starts_with("usr/lib32/")
+            || norm_inner.starts_with("usr/share/");
         if !in_pkg_layout || norm_inner.contains("..") {
             return false;
         }
@@ -875,7 +1080,7 @@ fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
             || lower_name.ends_with("crashpad_handler");
     }
 
-    // Standalone file on disk MUST reside under a trusted system/package install root (`/usr/bin`, `/usr/lib`, `/opt`)
+    // Standalone file on disk MUST reside under a trusted system/package install root (`/usr/bin`, `/usr/lib`, `/usr/share`, `/opt`)
     if !has_trusted_system_install_root(trimmed) {
         return false;
     }
@@ -883,15 +1088,8 @@ fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
     let is_known_name = if is_legitimate_sandbox_binary(trimmed) {
         true
     } else {
-        let Some(fname) = std::path::Path::new(trimmed)
-            .file_name()
-            .and_then(|n| n.to_str())
-        else {
-            return false;
-        };
-        let lower = fname.to_ascii_lowercase();
         matches!(
-            lower.as_str(),
+            raw_name.as_str(),
             "gdb"
                 | "gdbserver"
                 | "lldb"
@@ -907,14 +1105,16 @@ fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
                 | "crashpad_handler"
                 | "minidump-2-core"
                 | "breakpad"
-        ) || lower.ends_with("crashpad_handler")
+        ) || raw_name.ends_with("crashpad_handler")
+            || raw_name.starts_with("lldb-server")
+            || raw_name.starts_with("gdbserver")
     };
 
     if !is_known_name {
         return false;
     }
 
-    // If file exists on an Arch host, require verified pacman ownership + intact mtree hash
+    // If file exists on an Arch host, require verified pacman ownership + intact content hash
     match verify_pacman_owned_and_unmodified(trimmed) {
         Some(verified) => verified,
         None => true, // Non-Arch host or in-memory test path already restricted to trusted system root

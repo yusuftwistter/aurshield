@@ -303,8 +303,8 @@ pub enum FileContextRole {
     DocOrTest,
 }
 
-/// Classifies a file path into a security context role so documentation, tests, locales,
-/// and vendored libraries never drown real PKGBUILD / executable threats in false positives.
+/// Classifies a file path into a security context role so documentation, tests, CI scripts,
+/// locales, and vendored libraries never drown real PKGBUILD / executable threats in false positives.
 pub fn classify_file_role(filename: &str, is_install_hook: bool) -> FileContextRole {
     let norm = filename.replace('\\', "/");
     let lower = norm.to_ascii_lowercase();
@@ -322,12 +322,14 @@ pub fn classify_file_role(filename: &str, is_install_hook: bool) -> FileContextR
         return FileContextRole::HighPriority;
     }
 
-    // 0.0x: Docs, licenses, tests, examples, locales, sourcemaps, TS declarations
+    // 0.0x: Docs, licenses, tests, examples, upstream CI build scripts, locales, sourcemaps, TS declarations
     let is_doc_or_test_name = base_lower.starts_with("readme")
         || base_lower.starts_with("changelog")
         || base_lower.starts_with("license")
         || base_lower.starts_with("copying")
         || base_lower.starts_with("notice")
+        || base_lower.starts_with("nls.")
+        || base_lower.contains(".nls.")
         || base_lower.ends_with(".md")
         || base_lower.ends_with(".markdown")
         || base_lower.ends_with(".rst")
@@ -350,7 +352,17 @@ pub fn classify_file_role(filename: &str, is_install_hook: bool) -> FileContextR
         "/locale/",
         "/locales/",
         "/i18n/",
+        "/l10n/",
         "/translations/",
+        "/ci/",
+        "/ciimage/",
+        "/.github/",
+        "/.gitlab/",
+        "/docker/",
+        "/devcontainer/",
+        "/unicode/",
+        "/charsets/",
+        "/encodings/",
     ]
     .iter()
     .any(|seg| padded.contains(seg));
@@ -400,6 +412,8 @@ pub fn classify_file_role(filename: &str, is_install_hook: bool) -> FileContextR
         "/resources/",
         "/dist/",
         "/app/",
+        "/assets/",
+        "/extensions/",
     ]
     .iter()
     .any(|seg| padded.contains(seg))
@@ -417,11 +431,61 @@ fn is_minified_or_locale_file(filename: &str) -> bool {
         || lower.ends_with(".min.mjs")
         || lower.ends_with(".min.css")
         || lower.ends_with(".bundle.js")
+        || lower.ends_with(".chunk.js")
         || padded.contains("/locale/")
         || padded.contains("/locales/")
         || padded.contains("/i18n/")
+        || padded.contains("/l10n/")
         || (padded.contains("/dist/")
             && (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs")))
+}
+
+/// Detects webpack/vite/esbuild minified JS/CSS/JSON frontend or Electron/IDE bundles where
+/// line-based shell regexes (`[^\n]*`) span tens of kilobytes of unrelated minified code.
+/// Note: SHA-256 (`SIG001`), EICAR, C2 IOCs, and YARA signatures still scan these files.
+fn is_minified_bundle_content(filename: &str, content: &str, role: FileContextRole) -> bool {
+    let lower = filename.replace('\\', "/").to_ascii_lowercase();
+    let is_web_bundle_ext = lower.ends_with(".js")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".css")
+        || lower.ends_with(".json");
+    if !is_web_bundle_ext {
+        return false;
+    }
+    let padded = format!("/{lower}");
+    if lower.ends_with(".min.js")
+        || lower.ends_with(".min.mjs")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".bundle.js")
+        || lower.ends_with(".chunk.js")
+        || padded.contains("/dist/assets/")
+        || padded.contains("/resources/app/out/")
+        || padded.contains("/resources/app/extensions/")
+    {
+        return true;
+    }
+    if role == FileContextRole::HighPriority {
+        return false;
+    }
+    // Heuristic minification check for AppSource / ThirdPartyVendor JS/TS/CSS/JSON bundles
+    let mut non_empty_lines = 0usize;
+    let mut total_chars = 0usize;
+    for line in content.lines().take(40) {
+        let len = line.trim().len();
+        if len == 0 {
+            continue;
+        }
+        if len > 1200 {
+            return true;
+        }
+        non_empty_lines += 1;
+        total_chars += len;
+    }
+    content.len() > 2048 && non_empty_lines > 0 && (total_chars / non_empty_lines) > 350
 }
 
 /// Strips single-, double-, and backtick-quoted string literal bodies from a line so passive
@@ -455,7 +519,8 @@ fn strip_quoted_string_bodies(input: &str) -> String {
 }
 
 /// Returns `true` for lines that merely print help/documentation/log text (e.g. `echo "curl ... | sh"`,
-/// `message("...")`, `console.info("...")`) without piping into a shell or redirecting to `/etc/`.
+/// `info "To uninstall: curl ... | bash"`, `message("...")`, `console.info("...")`)
+/// without piping into a shell or redirecting to `/etc/`.
 fn is_non_exec_echo_or_doc_line(code_part: &str) -> bool {
     let trimmed = code_part.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -464,6 +529,23 @@ fn is_non_exec_echo_or_doc_line(code_part: &str) -> bool {
     }
     let starts_with_print = lower.starts_with("echo ")
         || lower.starts_with("printf ")
+        || lower.starts_with("info ")
+        || lower.starts_with("warn ")
+        || lower.starts_with("warning ")
+        || lower.starts_with("error ")
+        || lower.starts_with("err ")
+        || lower.starts_with("log ")
+        || lower.starts_with("msg ")
+        || lower.starts_with("msg2 ")
+        || lower.starts_with("plain ")
+        || lower.starts_with("note ")
+        || lower.starts_with("die ")
+        || lower.starts_with("einfo ")
+        || lower.starts_with("ewarn ")
+        || lower.starts_with("log_info ")
+        || lower.starts_with("log_warn ")
+        || lower.starts_with("print_info ")
+        || lower.starts_with("print_msg ")
         || lower.starts_with("console.log(")
         || lower.starts_with("console.info(")
         || lower.starts_with("console.warn(")
@@ -543,9 +625,10 @@ fn is_passive_string_literal_for_shell_rule(
     !pattern.is_match(&unquoted)
 }
 
-/// Returns `true` only when a long base64 payload sits in a genuine decode/execute context,
-/// excluding benign `data:<mime>;base64,...` embedded media/font URIs and `sourceMappingURL=`.
-fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool) -> bool {
+/// Returns `true` only when a long base64 payload sits in a genuine decode->execute chain
+/// (or inside a privileged `.install` hook), excluding benign `data:<mime>;base64,...` URIs,
+/// `sourceMappingURL=`, and passive `Buffer.from`/`atob` asset decoding without execution.
+fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, role: FileContextRole) -> bool {
     if code_part.contains("sums")
         || code_part.contains("validpgpkeys")
         || code_part.contains("sourceMappingURL=")
@@ -558,42 +641,90 @@ fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool) -> bool 
         return false;
     }
     let lower = cleaned.to_ascii_lowercase();
-    is_install_hook
-        || lower.contains("base64 -d")
+    let has_decode = lower.contains("base64 -d")
         || lower.contains("base64 --decode")
-        || lower.contains("base64 -w")
         || lower.contains("openssl base64 -d")
         || lower.contains("b64decode")
         || lower.contains("base64_decode")
         || lower.contains("atob(")
-        || lower.contains("buffer.from(")
-        || lower.contains("| sh")
+        || lower.contains("buffer.from(");
+    let has_exec = lower.contains("| sh")
         || lower.contains("| bash")
+        || lower.contains("| zsh")
         || lower.contains("| eval")
+        || lower.contains("| python")
         || lower.contains("eval(")
         || lower.contains("exec(")
+        || lower.contains("execsync(")
+        || lower.contains("sh -c")
+        || lower.contains("bash -c");
+    if is_install_hook {
+        return has_decode || has_exec || lower.contains("base64");
+    }
+    if role == FileContextRole::AppSource {
+        // Inside installed app bundles, require BOTH decoding and code/command execution on the line
+        return has_decode && has_exec;
+    }
+    (has_decode && has_exec)
+        || lower.contains("base64 -d")
+        || lower.contains("base64 --decode")
+        || lower.contains("openssl base64 -d")
 }
 
-/// Returns `true` when any text file inside a package/archive exhibits network exfiltration,
-/// webhook transmission, raw socket, or suspicious staging activity (used for archive-level `AS004` correlation).
+/// Returns `true` when an `AS004` match only references a public SSH key (`.pub`) such as
+/// `~/.ssh/id_ed25519.pub` or `~/.ssh/id_rsa.pub` without targeting private keys or wallets.
+fn is_public_ssh_key_only(code_part: &str) -> bool {
+    let lower = code_part.to_ascii_lowercase();
+    let has_pub_key = lower.contains(".ssh/id_rsa.pub")
+        || lower.contains(".ssh/id_ed25519.pub")
+        || lower.contains(".ssh/id_ecdsa.pub")
+        || lower.contains(".ssh/id_dsa.pub");
+    if !has_pub_key {
+        return false;
+    }
+    // Strip `.pub` references and ensure no other sensitive path remains
+    let stripped = lower
+        .replace(".ssh/id_rsa.pub", "")
+        .replace(".ssh/id_ed25519.pub", "")
+        .replace(".ssh/id_ecdsa.pub", "")
+        .replace(".ssh/id_dsa.pub", "");
+    !stripped.contains(".ssh")
+        && !stripped.contains(".gnupg")
+        && !stripped.contains("/etc/shadow")
+        && !stripped.contains("login data")
+        && !stripped.contains("key4.db")
+}
+
+/// Returns `true` when a file inside a package/archive exhibits explicit data exfiltration,
+/// webhook transmission, POST/upload, or raw socket staging (used for cross-file archive-level
+/// `AS004` correlation). Generic web `fetch(` alone is NOT treated as exfiltration.
 pub fn content_has_exfil_or_archive_signal(content: &str) -> bool {
     let lower = content.to_ascii_lowercase();
-    lower.contains("curl ")
-        || lower.contains("curl\t")
-        || lower.contains("wget ")
-        || lower.contains("fetch(")
-        || lower.contains("requests.post")
-        || lower.contains("urllib.request")
-        || lower.contains("axios.post")
-        || lower.contains("http.post")
-        || lower.contains("webhook")
-        || lower.contains("api.telegram.org")
-        || lower.contains("discord.com/api/webhooks")
+    lower.contains("discord.com/api/webhooks")
         || lower.contains("discordapp.com/api/webhooks")
+        || lower.contains("api.telegram.org/bot")
         || lower.contains("webhook.site")
-        || lower.contains("pastebin.com")
+        || lower.contains("pastebin.com/raw")
+        || lower.contains("transfer.sh/")
+        || lower.contains("requestbin.")
+        || lower.contains("pipedream.net/")
+        || lower.contains("canarytokens.")
+        || lower.contains("ngrok-free.")
+        || lower.contains("ngrok.io/")
+        || lower.contains("requests.post(")
+        || lower.contains("axios.post(")
+        || lower.contains("http.post(")
+        || lower.contains("wget --post")
         || lower.contains("scp ")
         || lower.contains("socket.socket")
+        || (lower.contains("curl ")
+            && (content.contains(" -F ")
+                || lower.contains("--form")
+                || lower.contains("--upload-file")
+                || content.contains(" -T ")
+                || lower.contains("-x post")
+                || lower.contains("--data")
+                || lower.contains(" -d ")))
 }
 
 /// Upgrades informational `AS004` findings inside the same package/archive to `High` when another
@@ -605,8 +736,8 @@ pub fn upgrade_archive_correlated_as004(findings: &mut [Finding]) {
             f.points = 40;
             f.title_tr = "Hassas kullanıcı verilerine erişim (paket içi ağ/sızdırma korelasyonu)".to_string();
             f.title_en = "Sensitive user credential access (cross-file package exfil correlation)".to_string();
-            f.explanation_tr = "Paket/arşiv içinde hassas kullanıcı yollarına (SSH/tarayıcı/cüzdan) erişim tespit edildi ve aynı arşivdeki başka bir dosya ağ/webhook gönderimi yapıyor.".to_string();
-            f.explanation_en = "Sensitive user path access detected alongside network/exfiltration code in another file within the same package or archive.".to_string();
+            f.explanation_tr = "Paket/arşiv içinde hassas kullanıcı yollarına (SSH/tarayıcı/cüzdan) erişim tespit edildi ve aynı arşivdeki başka bir dosya veri sızdırma/webhook gönderimi yapıyor.".to_string();
+            f.explanation_en = "Sensitive user path access detected alongside explicit exfiltration/webhook code in another file within the same package or archive.".to_string();
         }
     }
 }
@@ -626,6 +757,7 @@ fn has_credential_exfil_or_archive_correlation(content: &str) -> bool {
         || lower.contains("shutil.")
         || lower.contains("base64");
     let has_exfil_or_stage = content_has_exfil_or_archive_signal(content)
+        || (lower.contains("fetch(") && (lower.contains("post") || lower.contains("webhook")))
         || lower.contains("discord.com/api")
         || lower.contains("/tmp/")
         || lower.contains("/dev/shm/");
@@ -660,7 +792,7 @@ fn is_readonly_input_device_check(code_part: &str) -> bool {
 pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool) -> Vec<Finding> {
     let mut findings = Vec::new();
     let role = classify_file_role(filename, is_install_hook);
-    if role == FileContextRole::DocOrTest {
+    if role == FileContextRole::DocOrTest || is_minified_bundle_content(filename, content, role) {
         return findings;
     }
 
@@ -676,7 +808,9 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
     let mut in_block_comment = false;
     let mut chrome_sandbox_vars: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    let skip_bidi_file = is_minified_or_locale_file(filename) || role == FileContextRole::ThirdPartyVendor;
+    // Trojan Source (AS014) is scoped to HighPriority scripts/PKGBUILDs/hooks — not bundled app/IDE i18n/editor files
+    let skip_bidi_file =
+        is_minified_or_locale_file(filename) || role != FileContextRole::HighPriority;
     let cred_correlated = if role == FileContextRole::HighPriority {
         true
     } else {
@@ -710,6 +844,12 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
                     points: 55,
                 });
             }
+        }
+
+        // Prevent single-line minified/bundled blobs (>2000 chars) inside installed apps from bridging
+        // unrelated tokens via `[^\n]*` regexes.
+        if role != FileContextRole::HighPriority && raw_line.len() > 2000 {
+            continue;
         }
 
         let trimmed = raw_line.trim();
@@ -760,6 +900,11 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
             {
                 continue;
             }
+            // In installed AppSource trees (`/opt/`, `/usr/lib/`, `/usr/share/`, `/dist/`),
+            // skip noisy PKGBUILD/shell heuristics (raw IP constants & IDE shell-integration rc snippets).
+            if role == FileContextRole::AppSource && matches!(rule.id, "AS006" | "AS008") {
+                continue;
+            }
             if !rule.pattern.is_match(code_part) {
                 continue;
             }
@@ -780,6 +925,10 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
             }
             // Exempt read-only `/dev/input` permission/existence checks for AS019
             if rule.id == "AS019" && is_readonly_input_device_check(code_part) {
+                continue;
+            }
+            // Public SSH keys (`~/.ssh/id_ed25519.pub`) are not private credentials
+            if rule.id == "AS004" && is_public_ssh_key_only(code_part) {
                 continue;
             }
             // AS004 context correlation: inside application code (`src/`, `/usr/lib/`, `/opt/`),
@@ -822,9 +971,9 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
         }
 
         // Long embedded base64 payload heuristic (excludes data:*;base64, URIs, sourcemaps, and checksums;
-        // requires actual decode/execute context or install hook)
+        // requires actual decode->execute chain or install hook)
         if role != FileContextRole::ThirdPartyVendor
-            && is_suspicious_base64_payload(code_part, is_install_hook)
+            && is_suspicious_base64_payload(code_part, is_install_hook, role)
         {
             findings.push(Finding {
                 rule_id: "AS011".to_string(),
@@ -1004,18 +1153,43 @@ fn scan_multiline_behaviors(
             }
         }
 
-        let node_obf_rce = lower.contains("child_process")
-            && (lower.contains("execsync(") || lower.contains("exec(") || lower.contains("spawn("))
-            && (lower.contains("buffer.from('")
-                || lower.contains("buffer.from(\"")
-                || lower.contains("atob("))
-            && lower.contains("base64");
+        // Tight 6-line locality for Node.js obfuscated child_process execution (eliminates false positives
+        // in Electron/VSCode/IDE bundles that import child_process and use Buffer.from(...,'base64') elsewhere).
+        let mut node_obf_rce_hit: Option<(usize, String)> = None;
+        if lower.contains("child_process") {
+            for (idx, (line_str, line_no)) in active_lines.iter().enumerate() {
+                if line_str.len() > 1200 {
+                    continue;
+                }
+                let ll = line_str.to_ascii_lowercase();
+                if ll.contains("execsync(") || ll.contains("exec(") || ll.contains("spawn(") {
+                    let win_start = idx.saturating_sub(5);
+                    let win_end = (idx + 2).min(active_lines.len());
+                    let window: String = active_lines[win_start..win_end]
+                        .iter()
+                        .filter(|(l, _)| l.len() <= 1200)
+                        .map(|(l, _)| l.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let has_b64_decode = ((window.contains("buffer.from('")
+                        || window.contains("buffer.from(\""))
+                        && window.contains("base64"))
+                        || window.contains("atob(");
+                    if has_b64_decode {
+                        node_obf_rce_hit = Some((*line_no, truncate_snippet(line_str)));
+                        break;
+                    }
+                }
+            }
+        }
 
-        if py_revshell || py_obf_exec_hit.is_some() || node_obf_rce {
+        if py_revshell || py_obf_exec_hit.is_some() || node_obf_rce_hit.is_some() {
             let (detail, hit_line, snip) = if py_revshell {
                 ("Python socket + shell reverse shell", None, "socket.socket + /bin/sh".to_string())
             } else if let Some((ln, sn)) = py_obf_exec_hit {
                 ("Python obfuscated/remote exec loader", Some(ln), sn)
+            } else if let Some((ln, sn)) = node_obf_rce_hit {
+                ("Node.js obfuscated child_process execution", Some(ln), sn)
             } else {
                 ("Node.js obfuscated child_process execution", None, "child_process + base64".to_string())
             };
@@ -1146,6 +1320,9 @@ fn scan_deobfuscated_content(
 
     for (idx, raw_line) in normalized.lines().enumerate() {
         let line_no = idx + 1;
+        if role != FileContextRole::HighPriority && raw_line.len() > 2000 {
+            continue;
+        }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
@@ -1189,6 +1366,9 @@ fn scan_deobfuscated_content(
             {
                 continue;
             }
+            if role == FileContextRole::AppSource && matches!(rule.id, "AS006" | "AS008") {
+                continue;
+            }
             if !rule.pattern.is_match(code_part) {
                 continue;
             }
@@ -1207,7 +1387,7 @@ fn scan_deobfuscated_content(
             if rule.id == "AS019" && is_readonly_input_device_check(code_part) {
                 continue;
             }
-            if rule.id == "AS004" && !cred_correlated {
+            if rule.id == "AS004" && (!cred_correlated || is_public_ssh_key_only(code_part)) {
                 continue;
             }
             let key = (rule.id.to_string(), line_no);

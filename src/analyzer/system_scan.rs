@@ -23,7 +23,7 @@ const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB for text/script files
 const MAX_ELF_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB for ELF binaries & AppImages
 const MAX_HASH_FILE_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB streaming SHA-256 limit
 const MAX_FILES_QUICK: usize = 4_000;
-const MAX_FILES_APPS: usize = 6_000;
+const MAX_FILES_APPS: usize = 25_000;
 const MAX_FILES_DEEP: usize = 50_000;
 const MAX_WALK_DEPTH: usize = 8;
 
@@ -909,7 +909,8 @@ fn scan_aur_cache_dirs(state: &mut ScanState) {
 
 /// Returns `true` when an installed AUR package file (`pacman -Ql`) is a security-relevant
 /// executable, library, script, systemd unit, desktop entry, or privileged config path
-/// (skipping docs, manpages, icons, locales, headers, fonts, and static web assets).
+/// (skipping docs, manpages, icons, locales, headers, fonts, minified web assets, and vendored
+/// IDE/SDK/JDK/Python-stdlib internal trees).
 pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
     let s = path.to_string_lossy();
     let lower = s.to_ascii_lowercase();
@@ -929,8 +930,13 @@ pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "icns" | "woff" | "woff2"
                 | "ttf" | "otf" | "mp3" | "mp4" | "ogg" | "wav" | "webm" | "md" | "rst" | "map"
                 | "css" | "scss" | "html" | "htm" | "mo" | "po" | "qm" | "pak" | "h" | "hpp"
+                | "jar" | "class" | "jmod" | "pyc" | "pyo" | "typed"
         )
     ) || lower.ends_with(".d.ts")
+        || lower.ends_with(".min.js")
+        || lower.ends_with(".min.mjs")
+        || lower.ends_with(".bundle.js")
+        || lower.ends_with(".chunk.js")
     {
         return false;
     }
@@ -951,8 +957,38 @@ pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
         return true;
     }
 
-    // Under /opt/ or /usr/lib/: inspect scripts, shared objects, desktop/service files, AppImages,
-    // or files with the Unix executable bit set.
+    // Skip massive internal vendored IDE/SDK/JDK/Python-stdlib trees inside `/opt/` and `/usr/lib/`
+    // (real content tampering inside them is still caught by `pacman -Qkk` SHA256/MD5/Size check!).
+    if [
+        "/node_modules/",
+        "/resources/app/extensions/",
+        "/resources/app/out/",
+        "/resources/app/node_modules/",
+        "/dist/assets/",
+        "/jbr/",
+        "/jre/",
+        "/jdk/",
+        "/plugins/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/lib/python3.",
+        "/locale/",
+        "/locales/",
+        "/translations/",
+        "/test/",
+        "/tests/",
+        "/ci/",
+        "/examples/",
+        "/docs/",
+    ]
+    .iter()
+    .any(|seg| lower.contains(seg))
+    {
+        return false;
+    }
+
+    // Under /opt/ or /usr/lib/: inspect top-level native binaries, shared objects, shell/service/desktop
+    // scripts, and AppImages (skip raw bundled JS/TS assets inside Electron apps).
     if s.starts_with("/opt/") || s.starts_with("/usr/lib/") || s.starts_with("/usr/lib32/") {
         let fname = path
             .file_name()
@@ -961,10 +997,6 @@ pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
             .to_ascii_lowercase();
         if fname.contains(".so")
             || fname.ends_with(".sh")
-            || fname.ends_with(".py")
-            || fname.ends_with(".js")
-            || fname.ends_with(".mjs")
-            || fname.ends_with(".cjs")
             || fname.ends_with(".desktop")
             || fname.ends_with(".service")
             || fname.ends_with(".timer")
@@ -984,7 +1016,8 @@ pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
     false
 }
 
-/// Parses `pacman -Qkk` output lines indicating mtree integrity mismatches (MD5/SHA256/Size/Mode)
+/// Parses `pacman -Qkk` output lines indicating REAL content/size/type integrity mismatches
+/// (SHA256/MD5/Size/Type — strictly ignoring benign mtime/permissions/UID/GID repackaging warnings)
 /// and returns `(package_name, file_path)` pairs.
 pub fn parse_pacman_qkk_modified_files(output: &str) -> Vec<(String, String)> {
     let mut modified = Vec::new();
@@ -1004,12 +1037,14 @@ pub fn parse_pacman_qkk_modified_files(output: &str) -> Vec<(String, String)> {
             continue;
         }
         let lower = after_pkg.to_ascii_lowercase();
-        if !(lower.contains("mismatch")
-            || lower.contains("uyuşmuyor")
+        // Only flag genuine content/size/type tampering — NEVER Modification time / Permissions / UID / GID!
+        let is_content_mismatch = lower.contains("sha256")
             || lower.contains("md5")
-            || lower.contains("sha256")
-            || lower.contains("size"))
-        {
+            || lower.contains("size mismatch")
+            || lower.contains("boyut uyuşmuyor")
+            || lower.contains("type mismatch")
+            || lower.contains("tür uyuşmuyor");
+        if !is_content_mismatch {
             continue;
         }
         let path_part = after_pkg
@@ -2016,7 +2051,9 @@ fn scan_systemd_unit(filepath: &str, content: &str) -> Vec<Finding> {
 fn scan_elf_standalone(state: &mut ScanState, filepath: &str, bytes: &[u8]) {
     let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
 
-    if contains(b"/etc/ld.so.preload") {
+    if contains(b"/etc/ld.so.preload")
+        && !crate::analyzer::elf_deep::is_legitimate_preload_inspector(filepath, bytes)
+    {
         state.findings.push(Finding {
             rule_id: "AV003".to_string(),
             severity: Severity::Critical,
@@ -2032,7 +2069,25 @@ fn scan_elf_standalone(state: &mut ScanState, filepath: &str, bytes: &[u8]) {
         });
     }
 
-    if contains(b"stratum+tcp://") || contains(b"xmrig") {
+    let is_packaged_large_binary = bytes.len() >= 4 * 1024 * 1024
+        && (filepath.starts_with("/opt/")
+            || filepath.starts_with("/usr/lib/")
+            || filepath.starts_with("/usr/share/")
+            || filepath.starts_with("/usr/bin/"));
+    let is_giant_ide_runtime = bytes.len() > 20 * 1024 * 1024
+        && (contains(b"Electron")
+            || contains(b"Chromium")
+            || contains(b"V8 ")
+            || contains(b"OpenJDK"));
+    let has_mining_ctx = contains(b"stratum")
+        || contains(b"randomx")
+        || contains(b"cryptonight")
+        || contains(b"donate-level")
+        || contains(b"hashrate");
+    if contains(b"stratum+tcp://")
+        || (contains(b"xmrig")
+            && ((!is_giant_ide_runtime && !is_packaged_large_binary) || has_mining_ctx))
+    {
         state.findings.push(Finding {
             rule_id: "AV004".to_string(),
             severity: Severity::Critical,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BUILTIN_YARA_RULES: &str = include_str!("../../rules/arch_linux_threats.yar");
-pub const BUILTIN_RULES_VERSION: u32 = 4;
+pub const BUILTIN_RULES_VERSION: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub enum YaraPatternKind {
@@ -898,9 +898,80 @@ pub fn scan_bytes_with_yara(filename: &str, data: &[u8]) -> Vec<Finding> {
     }
 }
 
+fn script_has_active_systemd_backdoor_signal(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return true;
+    };
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        // Skip passive help/info/echo lines unless they pipe into a shell OUTSIDE quotes
+        let is_print = lower.starts_with("echo ")
+            || lower.starts_with("printf ")
+            || lower.starts_with("info ")
+            || lower.starts_with("warn ")
+            || lower.starts_with("msg ")
+            || lower.starts_with("log ")
+            || lower.starts_with("plain ");
+        if is_print {
+            let mut unquoted = String::with_capacity(lower.len());
+            let mut quote: Option<char> = None;
+            let mut esc = false;
+            for ch in lower.chars() {
+                if esc {
+                    esc = false;
+                    continue;
+                }
+                if ch == '\\' && quote != Some('\'') {
+                    esc = true;
+                    continue;
+                }
+                if let Some(q) = quote {
+                    if ch == q {
+                        quote = None;
+                    }
+                    continue;
+                }
+                if ch == '\'' || ch == '"' || ch == '`' {
+                    quote = Some(ch);
+                    continue;
+                }
+                unquoted.push(ch);
+            }
+            if !unquoted.contains("| sh")
+                && !unquoted.contains("| bash")
+                && !unquoted.contains("|sh")
+                && !unquoted.contains("|bash")
+            {
+                continue;
+            }
+        }
+        if lower.contains("curl ")
+            || lower.contains("wget ")
+            || lower.contains("bash -c")
+            || lower.contains("sh -c")
+            || lower.contains("base64")
+            || lower.contains("/tmp/")
+            || lower.contains("/dev/shm/")
+            || lower.contains("nohup ")
+            || lower.contains("python -c")
+            || lower.contains("python3 -c")
+            || lower.contains("/dev/tcp/")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let is_legit_sandbox = crate::analyzer::elf_deep::is_legitimate_sandbox_binary(filename);
+    let is_legit_memfd = crate::analyzer::elf_deep::is_legitimate_memfd_runtime(filename, data);
+    let is_legit_preload =
+        crate::analyzer::elf_deep::is_legitimate_preload_inspector(filename, data);
     let lower_path = filename.to_ascii_lowercase();
     let is_packaged_systemd_unit = (lower_path.contains("/usr/lib/systemd/user/")
         || lower_path.contains("/etc/systemd/user/")
@@ -908,10 +979,15 @@ pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) 
         && (lower_path.ends_with(".service") || lower_path.ends_with(".timer"));
     let mut lower_cache: Option<Vec<u8>> = None;
     for rule in rules {
-        if rule.id == "YARA005" && is_legit_sandbox {
+        if rule.id == "YARA005" && is_legit_memfd {
             continue;
         }
-        if rule.id == "YARA002" && is_packaged_systemd_unit {
+        if rule.id == "YARA016" && is_legit_preload {
+            continue;
+        }
+        if rule.id == "YARA002"
+            && (is_packaged_systemd_unit || !script_has_active_systemd_backdoor_signal(data))
+        {
             continue;
         }
         if let Some(matched) = rule.matches_with_cache(data, &mut lower_cache) {

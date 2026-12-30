@@ -1,4 +1,4 @@
-// aurshield-rules-version: 4
+// aurshield-rules-version: 5
 // AurShield Built-in Linux Malware YARA Rulepack (24 High-Signal Rules)
 // Drop custom .yar files into ~/.config/aurshield/rules/ to extend automatically.
 
@@ -28,17 +28,17 @@ rule Linux_Systemd_User_Backdoor {
         $dir = ".config/systemd/user" nocase
         $act1 = "systemctl --user enable" nocase
         $act2 = "systemctl --user start" nocase
-        $sus1 = "mkdir -p" nocase
-        $sus2 = "cat <<" nocase
-        $sus3 = "curl " nocase
-        $sus4 = "wget " nocase
-        $sus5 = "bash -c" nocase
-        $sus6 = "sh -c" nocase
-        $sus7 = "base64" nocase
-        $sus8 = "/tmp/" nocase
-        $sus9 = "/dev/shm/" nocase
-        $sus10 = "nohup " nocase
-        $sus11 = "python" nocase
+        $sus1 = "curl " nocase
+        $sus2 = "wget " nocase
+        $sus3 = "bash -c" nocase
+        $sus4 = "sh -c" nocase
+        $sus5 = "base64" nocase
+        $sus6 = "/tmp/" nocase
+        $sus7 = "/dev/shm/" nocase
+        $sus8 = "nohup " nocase
+        $sus9 = "python -c" nocase
+        $sus10 = "python3 -c" nocase
+        $sus11 = "/dev/tcp/" nocase
         $pkg = "/usr/lib/systemd/user" nocase
     condition:
         $dir and any of ($act*) and any of ($sus*) and not $pkg

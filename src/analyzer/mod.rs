@@ -72,18 +72,55 @@ pub fn scan_local_path(path: &Path) -> Result<ScanReport, ScanError> {
             ));
         }
 
-        let content = fs::read_to_string(path)?;
-        let mut files = BTreeMap::new();
-        files.insert(fname.to_string(), content);
+        // Support direct binary scanning (`aurshield scan ~/.local/bin/uv` or AppImage/PE/ELF)
+        // instead of failing with an invalid UTF-8 stream error.
+        let mut magic = [0u8; 4];
+        let magic_len = fs::File::open(path)
+            .and_then(|mut f| std::io::Read::read(&mut f, &mut magic))
+            .unwrap_or(0);
+        let is_binary_magic = (magic_len >= 4 && &magic[..4] == b"\x7fELF")
+            || (magic_len >= 2 && &magic[..2] == b"MZ")
+            || fname.to_ascii_lowercase().ends_with(".appimage");
 
-        let (_parsed, findings) = pkgbuild::analyze_package_files(&files);
-        return Ok(ScanReport::from_findings(
-            path.display().to_string(),
-            ScanTargetKind::LocalPkgbuild,
-            None,
-            vec![fname.to_string()],
-            findings,
-        ));
+        if is_binary_magic {
+            let settings = crate::settings::AppSettings::load();
+            let findings = system_scan::scan_file_for_watch(path, &settings);
+            return Ok(ScanReport::from_findings(
+                path.display().to_string(),
+                ScanTargetKind::PackageArchive,
+                None,
+                vec![path.display().to_string()],
+                findings,
+            ));
+        }
+
+        match fs::read_to_string(path) {
+            Ok(content) => {
+                let mut files = BTreeMap::new();
+                files.insert(fname.to_string(), content);
+
+                let (_parsed, findings) = pkgbuild::analyze_package_files(&files);
+                return Ok(ScanReport::from_findings(
+                    path.display().to_string(),
+                    ScanTargetKind::LocalPkgbuild,
+                    None,
+                    vec![fname.to_string()],
+                    findings,
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let settings = crate::settings::AppSettings::load();
+                let findings = system_scan::scan_file_for_watch(path, &settings);
+                return Ok(ScanReport::from_findings(
+                    path.display().to_string(),
+                    ScanTargetKind::PackageArchive,
+                    None,
+                    vec![path.display().to_string()],
+                    findings,
+                ));
+            }
+            Err(e) => return Err(ScanError::Io(e)),
+        }
     }
 
     let files = collect_scannable_files(path)?;
