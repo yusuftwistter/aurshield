@@ -1,4 +1,4 @@
-// aurshield-rules-version: 5
+// aurshield-rules-version: 6
 // AurShield Built-in Linux Malware YARA Rulepack (24 High-Signal Rules)
 // Drop custom .yar files into ~/.config/aurshield/rules/ to extend automatically.
 

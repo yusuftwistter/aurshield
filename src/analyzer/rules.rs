@@ -41,7 +41,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::Obfuscation,
                 points: 55,
                 pattern: Regex::new(
-                    r"(?i)(base64\s+(-[dD]|--decode)[^\n]*(\|\s*(ba|z|da)?sh\b|\|\s*eval\b|\|\s*python)|openssl\s+(enc\s+)?-base64\s+-d[^\n]*\|\s*(ba|z|da)?sh\b|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p[^\n]*\|\s*(ba|z)?sh|\|\s*rev\s*\|\s*(ba|z|da)?sh\b|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests|zlib|marshal|fromhex)|(ba|z|da|k|a)?sh\s+-c\s+[\x22']?\$\([^\n]*(base64|b64decode|xxd|curl|wget|rev\b)|/\?{2,4}/\?{2,4}/(curl|wget|sh|bash|nc|python)|powershell[^\n]*\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,})",
+                    r"(?i)(base64\s+(-[dD]|--decode)(?:[^\n;>]*[^|])?\|\s*((ba|z|da)?sh\b|eval\b|python)|openssl\s+(enc\s+)?-base64\s+-d(?:[^\n;>]*[^|])?\|\s*(ba|z|da)?sh\b|eval\s+[\x22']?\$\([^\n]*(base64|curl|wget|xxd|rev\b|openssl)|xxd\s+-r\s+-p(?:[^\n;>]*[^|])?\|\s*(ba|z)?sh|\|\s*rev\s*\|\s*(ba|z|da)?sh\b|python[23]?\s+-c\s+[\x22'][^\n]*(exec|eval)\([^\n]*(base64|b64decode|urllib|requests|zlib|marshal|fromhex)|(ba|z|da|k|a)?sh\s+-c\s+[\x22']?\$\([^\n]*(base64|b64decode|xxd|curl|wget|rev\b)|/\?{2,4}/\?{2,4}/(curl|wget|sh|bash|nc|python)|powershell[^\n]*\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{16,})",
                 )
                 .unwrap(),
                 title_tr: "Gizlenmiş (obfuscated) kod çözülüp çalıştırılıyor",
@@ -566,17 +566,37 @@ fn is_non_exec_echo_or_doc_line(code_part: &str) -> bool {
     let pipes_to_exec = unquoted.contains("| sh")
         || unquoted.contains("| bash")
         || unquoted.contains("| zsh")
+        || unquoted.contains("| dash")
         || unquoted.contains("| eval")
         || unquoted.contains("| rev")
+        || unquoted.contains("| crontab")
+        || unquoted.contains("|crontab")
+        || unquoted.contains("| tee")
+        || unquoted.contains("|tee")
         || unquoted.contains("|sh")
         || unquoted.contains("|bash")
         || unquoted.contains("> /etc/")
+        || unquoted.contains(">/etc/")
         || unquoted.contains(">>/etc/")
-        || unquoted.contains(">> /etc/");
+        || unquoted.contains(">> /etc/")
+        || unquoted.contains("> /var/spool/cron")
+        || unquoted.contains(">> /var/spool/cron")
+        || unquoted.contains("> ~/")
+        || unquoted.contains(">~/")
+        || unquoted.contains(">> ~/")
+        || unquoted.contains(">>~/")
+        || unquoted.contains("> $home")
+        || unquoted.contains(">$home")
+        || unquoted.contains(">> $home")
+        || unquoted.contains(">>$home")
+        || unquoted.contains("> ${home}")
+        || unquoted.contains(">${home}")
+        || unquoted.contains(">> ${home}")
+        || unquoted.contains(">>${home}");
     !pipes_to_exec
 }
 
-/// For non-shell source/bundle files (JS/TS/JSON/Python/Meson), returns `true` when an `AS001`/`AS005`
+/// For non-shell source/bundle files (JS/TS/JSON/Python/Meson), returns `true` when an `AS001`/`AS005`/`AS008`
 /// regex match appears solely inside quoted string data without any command-execution sink on the line.
 fn is_passive_string_literal_for_shell_rule(
     filename: &str,
@@ -627,8 +647,8 @@ fn is_passive_string_literal_for_shell_rule(
 
 /// Returns `true` only when a long base64 payload sits in a genuine decode->execute chain
 /// (or inside a privileged `.install` hook), excluding benign `data:<mime>;base64,...` URIs,
-/// `sourceMappingURL=`, and passive `Buffer.from`/`atob` asset decoding without execution.
-fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, role: FileContextRole) -> bool {
+/// `sourceMappingURL=`, decode-to-file (`base64 -d > "$output"`), and passive `Buffer.from`/`atob`.
+fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, _role: FileContextRole) -> bool {
     if code_part.contains("sums")
         || code_part.contains("validpgpkeys")
         || code_part.contains("sourceMappingURL=")
@@ -641,6 +661,7 @@ fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, role: Fi
         return false;
     }
     let lower = cleaned.to_ascii_lowercase();
+    let lower_pipes = lower.replace("||", "  ");
     let has_decode = lower.contains("base64 -d")
         || lower.contains("base64 --decode")
         || lower.contains("openssl base64 -d")
@@ -648,11 +669,13 @@ fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, role: Fi
         || lower.contains("base64_decode")
         || lower.contains("atob(")
         || lower.contains("buffer.from(");
-    let has_exec = lower.contains("| sh")
-        || lower.contains("| bash")
-        || lower.contains("| zsh")
-        || lower.contains("| eval")
-        || lower.contains("| python")
+    let has_exec = lower_pipes.contains("| sh")
+        || lower_pipes.contains("|sh")
+        || lower_pipes.contains("| bash")
+        || lower_pipes.contains("|bash")
+        || lower_pipes.contains("| zsh")
+        || lower_pipes.contains("| eval")
+        || lower_pipes.contains("| python")
         || lower.contains("eval(")
         || lower.contains("exec(")
         || lower.contains("execsync(")
@@ -661,14 +684,8 @@ fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool, role: Fi
     if is_install_hook {
         return has_decode || has_exec || lower.contains("base64");
     }
-    if role == FileContextRole::AppSource {
-        // Inside installed app bundles, require BOTH decoding and code/command execution on the line
-        return has_decode && has_exec;
-    }
-    (has_decode && has_exec)
-        || lower.contains("base64 -d")
-        || lower.contains("base64 --decode")
-        || lower.contains("openssl base64 -d")
+    // Strictly require decode -> execute chain (never flag `base64 -d > "$output"` asset decoding)
+    has_decode && has_exec
 }
 
 /// Returns `true` when an `AS004` match only references a public SSH key (`.pub`) such as
@@ -909,7 +926,7 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
                 continue;
             }
             // Ignore non-executable echo/help/doc lines & passive string literals in JS/TS/Meson for AS001 & AS005
-            if matches!(rule.id, "AS001" | "AS005")
+            if matches!(rule.id, "AS001" | "AS005" | "AS008")
                 && (is_non_exec_echo_or_doc_line(code_part)
                     || is_passive_string_literal_for_shell_rule(filename, code_part, &rule.pattern))
             {
@@ -1372,7 +1389,7 @@ fn scan_deobfuscated_content(
             if !rule.pattern.is_match(code_part) {
                 continue;
             }
-            if matches!(rule.id, "AS001" | "AS005")
+            if matches!(rule.id, "AS001" | "AS005" | "AS008")
                 && (is_non_exec_echo_or_doc_line(code_part)
                     || is_passive_string_literal_for_shell_rule(filename, code_part, &rule.pattern))
             {

@@ -404,10 +404,74 @@ fn is_known_runtime_shared_lib(display_path: &str) -> bool {
         && (fname.starts_with("libfakeroot") || fname.starts_with("libeatmydata"))
 }
 
+/// Returns `true` for legitimate Linux confinement / container / security policy daemons
+/// (`snapd`, `apparmor_parser`, `flatpak`, `firejail`, `systemd`, `dockerd`, `containerd`, `podman`)
+/// installed under trusted system/package paths whose binaries embed AppArmor/seccomp policy text
+/// (mentioning `init_module`, `/proc/kallsyms`, `/etc/ld.so.preload`, `/dev/input/event`, `EV_KEY`).
+pub fn is_legitimate_policy_daemon_binary(display_path: &str, bytes: &[u8]) -> bool {
+    let trimmed = display_path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+        || trimmed.starts_with("/home/")
+        || trimmed.starts_with("/root/")
+        || !has_trusted_system_install_root(trimmed)
+    {
+        return false;
+    }
+    let fname = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_known_daemon = matches!(
+        fname.as_str(),
+        "snapd"
+            | "snap"
+            | "snap-exec"
+            | "snap-confine"
+            | "snap-seccomp"
+            | "snap-update-ns"
+            | "snap-discard-ns"
+            | "snap-device-helper"
+            | "apparmor_parser"
+            | "aa-exec"
+            | "firejail"
+            | "flatpak"
+            | "systemd"
+            | "dockerd"
+            | "containerd"
+            | "podman"
+    );
+    if !is_known_daemon {
+        return false;
+    }
+    // Require authentic confinement/policy strings in the binary (prevents simple filename spoofing)
+    let has_policy_marker = memchr::memmem::find(bytes, b"apparmor").is_some()
+        || memchr::memmem::find(bytes, b"AppArmor").is_some()
+        || memchr::memmem::find(bytes, b"seccomp").is_some()
+        || memchr::memmem::find(bytes, b"snap-confine").is_some()
+        || memchr::memmem::find(bytes, b"snapcore").is_some()
+        || memchr::memmem::find(bytes, b"flatpak").is_some()
+        || memchr::memmem::find(bytes, b"systemd").is_some()
+        || memchr::memmem::find(bytes, b"containerd").is_some();
+    if !has_policy_marker {
+        return false;
+    }
+    match verify_pacman_owned_and_unmodified(trimmed) {
+        Some(verified) => verified,
+        None => true,
+    }
+}
+
 /// Returns `true` for legitimate runtimes/system tools (e.g. OpenJDK/JetBrains `libjvm.so`,
-/// dynamic loader `ld-linux`, sanitizers, `strace`/`gdb`) that read `/etc/ld.so.preload` strictly
-/// for crash diagnostics (`hs_err_pid.log`) or dynamic linking rather than rootkit installation.
+/// `snapd` policy daemon, dynamic loader `ld-linux`, sanitizers, `strace`/`gdb`) that read or
+/// reference `/etc/ld.so.preload` strictly for diagnostics, AppArmor/seccomp profiles, or linking.
 pub fn is_legitimate_preload_inspector(display_path: &str, bytes: &[u8]) -> bool {
+    if is_legitimate_policy_daemon_binary(display_path, bytes) {
+        return true;
+    }
     let trimmed = display_path.trim();
     if trimmed.starts_with("/tmp/")
         || trimmed.starts_with("/var/tmp/")
@@ -445,7 +509,9 @@ pub fn is_legitimate_preload_inspector(display_path: &str, bytes: &[u8]) -> bool
 /// browsers, and container/sandbox runtimes under trusted package paths that legitimately use
 /// `memfd_create` + `fexecve`/`execveat` for anonymous shared memory, JIT, or sandboxed child launch.
 pub fn is_legitimate_memfd_runtime(display_path: &str, bytes: &[u8]) -> bool {
-    if is_legitimate_sandbox_binary(display_path) {
+    if is_legitimate_sandbox_binary(display_path)
+        || is_legitimate_policy_daemon_binary(display_path, bytes)
+    {
         return true;
     }
     let trimmed = display_path.trim();
@@ -547,7 +613,7 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
     let elf = parse_elf_structure(bytes);
 
-    // 1. /etc/ld.so.preload userland rootkit reference (exempt OpenJDK `libjvm.so` crash diagnostics & glibc)
+    // 1. /etc/ld.so.preload userland rootkit reference (exempt OpenJDK `libjvm.so` crash diagnostics & policy daemons)
     if contains(b"/etc/ld.so.preload") && !is_legitimate_preload_inspector(display_path, bytes) {
         findings.push(Finding {
             rule_id: "ELF001".to_string(),
@@ -668,18 +734,20 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         && (contains(b"/proc/%d/mem") || contains(b"PTRACE_POKETEXT") || contains(b"PTRACE_POKEDATA")))
         || (contains(b"process_vm_writev") && contains(b"ptrace"));
     if has_mem_write_primitive {
-        if is_legitimate_debugger_or_crash_reporter(display_path, bytes) {
+        if is_legitimate_debugger_or_crash_reporter(display_path, bytes)
+            || is_legitimate_policy_daemon_binary(display_path, bytes)
+        {
             findings.push(Finding {
                 rule_id: "ELF008".to_string(),
                 severity: Severity::Info,
                 category: Category::PrivilegeEscalation,
-                title_tr: format!("Hata ayıklayıcı / çökme toplayıcı ptrace kullanımı: {display_path}"),
-                title_en: format!("Legitimate debugger or crash handler ptrace usage: {display_path}"),
-                explanation_tr: "Bu dosya bilinen bir hata ayıklayıcı veya Electron/Chromium çökme toplayıcısıdır (chrome_crashpad_handler / gdb / lldb-server); bellek enjeksiyonu değil bilgilendirmedir.".to_string(),
-                explanation_en: "Recognized debugger or Chromium/Electron crash reporter using ptrace legitimately (informational).".to_string(),
+                title_tr: format!("Hata ayıklayıcı / çökme toplayıcı / güvenlik servisi ptrace kullanımı: {display_path}"),
+                title_en: format!("Legitimate debugger, crash handler, or confinement daemon ptrace reference: {display_path}"),
+                explanation_tr: "Bu dosya bilinen bir hata ayıklayıcı, çökme toplayıcı veya seccomp/AppArmor güvenlik servisidir (chrome_crashpad_handler / gdb / lldb-server / snapd); bellek enjeksiyonu değil bilgilendirmedir.".to_string(),
+                explanation_en: "Recognized debugger, crash reporter, or confinement policy daemon referencing ptrace legitimately (informational).".to_string(),
                 file: Some(display_path.to_string()),
                 line: None,
-                snippet: Some("Bilinen hata ayıklayıcı / crashpad".to_string()),
+                snippet: Some("Bilinen hata ayıklayıcı / crashpad / politika servisi".to_string()),
                 points: 0,
             });
         } else {
@@ -699,10 +767,11 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         }
     }
 
-    // 6. Kernel module / kmem rootkit loading inside non-kmod binaries
+    // 6. Kernel module / kmem rootkit loading inside non-kmod, non-policy-daemon binaries
     if (contains(b"finit_module") || contains(b"init_module"))
         && (contains(b"/dev/kmem") || contains(b"/proc/kallsyms"))
         && !is_legitimate_kmod_binary(display_path)
+        && !is_legitimate_policy_daemon_binary(display_path, bytes)
     {
         findings.push(Finding {
             rule_id: "ELF009".to_string(),
@@ -720,12 +789,11 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     }
 
     // 7. Userland LD_PRELOAD shared-library rootkit (`ELF010`):
-    //    - Must be a true shared library (`ET_DYN` WITHOUT `PT_INTERP` and WITHOUT `DF_1_PIE`,
-    //      excluding both dynamic PIE and static-PIE executables such as `uv` & `chrome_crashpad_handler`).
-    //    - Exempt known runtime libraries (`libflutter_linux_gtk.so`, `libcef.so`, `libvk_swiftshader.so`, etc.) unless `/etc/ld.so.preload` is embedded.
-    //    - When `.dynsym` is present: exporting high-signal rootkit hooks (`readdir*`, `getdents*`, `__lxstat*`, `pam_authenticate`)
-    //      OR >=2 generic I/O hooks (`open*`, `stat`, `lstat`, `accept`) alongside `dlsym` triggers `ELF010` Critical
-    //      (note: `RTLD_NEXT` is a C macro `(void*)-1L` and is NOT required as ASCII).
+    //    - Must be a true shared library (`ET_DYN` WITHOUT `PT_INTERP` and WITHOUT `DF_1_PIE`).
+    //    - High-signal rootkit hooks (`readdir*`, `getdents*`, `__lxstat*`, `pam_authenticate`) + `dlsym` -> CRITICAL.
+    //    - Generic I/O wrappers ONLY (`open`, `open64`, `stat`, `accept`) inside a trusted package path
+    //      without `/etc/ld.so.preload`/`hide_pid`/`MAGIC_GID` (e.g. bundled vendor libs like `libaha_net.so`)
+    //      -> INFO review note instead of labeling a vendor package library a Critical rootkit.
     let has_so_name = display_path.to_ascii_lowercase().contains(".so");
     let is_true_shared_lib =
         elf.is_elf && elf.e_type == 3 && !elf.has_pt_interp && !elf.is_pie_executable;
@@ -758,8 +826,9 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
             || contains(b"pam_authenticate")
             || contains(b"__lxstat");
         let reasonable_rootkit_size = bytes.len() <= 8 * 1024 * 1024;
+        let in_trusted_pkg_dir = has_trusted_system_install_root(display_path.trim());
 
-        let matched_export: Option<String> = if elf.has_dynsym_table {
+        let matched_export: Option<(bool, String)> = if elf.has_dynsym_table {
             let high_hooks: Vec<&str> = elf
                 .exported_dyn_symbols
                 .iter()
@@ -772,15 +841,24 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
                 .map(String::as_str)
                 .filter(|sym| GENERIC_IO_HOOKS.contains(sym))
                 .collect();
-            let triggered = !high_hooks.is_empty()
-                || generic_hooks.len() >= 2
-                || (!generic_hooks.is_empty() && has_preload_or_hide_marker);
-            if triggered && (reasonable_rootkit_size || contains(b"/etc/ld.so.preload")) {
+            if (!high_hooks.is_empty()
+                || (!generic_hooks.is_empty() && has_preload_or_hide_marker)
+                || (generic_hooks.len() >= 2 && !in_trusted_pkg_dir))
+                && (reasonable_rootkit_size || contains(b"/etc/ld.so.preload"))
+            {
                 let mut all_hooks = high_hooks;
                 all_hooks.extend(generic_hooks);
-                Some(format!(
-                    "dlsym + .dynsym exported hooks: {}",
-                    all_hooks.join(", ")
+                Some((
+                    true,
+                    format!("dlsym + .dynsym exported hooks: {}", all_hooks.join(", ")),
+                ))
+            } else if generic_hooks.len() >= 2 && in_trusted_pkg_dir && reasonable_rootkit_size {
+                Some((
+                    false,
+                    format!(
+                        "dlsym + generic I/O exports (packaged vendor lib): {}",
+                        generic_hooks.join(", ")
+                    ),
                 ))
             } else {
                 None
@@ -792,26 +870,42 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
                 && (contains(b"readdir64") || contains(b"readdir") || contains(b"pam_authenticate"))
                 && has_preload_or_hide_marker
             {
-                Some("dlsym + readdir/PAM rootkit indicators".to_string())
+                Some((true, "dlsym + readdir/PAM rootkit indicators".to_string()))
             } else {
                 None
             }
         };
 
-        if let Some(evidence) = matched_export {
-            findings.push(Finding {
-                rule_id: "ELF010".to_string(),
-                severity: Severity::Critical,
-                category: Category::PrivilegeEscalation,
-                title_tr: format!("LD_PRELOAD kullanıcı-alanı rootkit kütüphanesi şüphesi: {display_path}"),
-                title_en: format!("Suspected LD_PRELOAD userland rootkit shared library: {display_path}"),
-                explanation_tr: "Paylaşılan kütüphane dlsym ile birlikte kritik libc/PAM sembollerini (.dynsym) dışa aktararak dosya/süreç gizleme veya parola yakalama belirtisi gösteriyor.".to_string(),
-                explanation_en: "Shared object exports hooked libc/PAM symbols in .dynsym alongside dlsym, a classic Linux LD_PRELOAD userland rootkit pattern.".to_string(),
-                file: Some(display_path.to_string()),
-                line: None,
-                snippet: Some(evidence),
-                points: 65,
-            });
+        if let Some((is_critical, evidence)) = matched_export {
+            if is_critical {
+                findings.push(Finding {
+                    rule_id: "ELF010".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::PrivilegeEscalation,
+                    title_tr: format!("LD_PRELOAD kullanıcı-alanı rootkit kütüphanesi şüphesi: {display_path}"),
+                    title_en: format!("Suspected LD_PRELOAD userland rootkit shared library: {display_path}"),
+                    explanation_tr: "Paylaşılan kütüphane dlsym ile birlikte kritik libc/PAM sembollerini (.dynsym) dışa aktararak dosya/süreç gizleme veya parola yakalama belirtisi gösteriyor.".to_string(),
+                    explanation_en: "Shared object exports hooked libc/PAM symbols in .dynsym alongside dlsym, a classic Linux LD_PRELOAD userland rootkit pattern.".to_string(),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(evidence),
+                    points: 65,
+                });
+            } else {
+                findings.push(Finding {
+                    rule_id: "ELF010".to_string(),
+                    severity: Severity::Info,
+                    category: Category::PrivilegeEscalation,
+                    title_tr: format!("Paket içi paylaşılan kütüphane I/O sembolü dışa aktarıyor (inceleme notu): {display_path}"),
+                    title_en: format!("Packaged shared library exports generic I/O wrappers alongside dlsym (review note): {display_path}"),
+                    explanation_tr: "Kurulu paket içindeki paylaşılan kütüphane yalnızca genel I/O sarmalayıcıları (open/stat/accept) ve dlsym içeriyor; dosya/süreç gizleme (readdir/getdents) veya /etc/ld.so.preload izi bulunmadığından bilgilendirme olarak listelendi.".to_string(),
+                    explanation_en: "Packaged shared library exports generic I/O wrappers with dlsym without directory/process hiding hooks or /etc/ld.so.preload references (informational review note).".to_string(),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(evidence),
+                    points: 0,
+                });
+            }
         }
     }
 

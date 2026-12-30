@@ -98,10 +98,12 @@ pub fn evaluate_process_maps(pid: u32, exe_path: &str, maps_content: &str) -> Ve
         let Some(path_part) = line.split_whitespace().nth(5) else {
             continue;
         };
+        let is_bun_temp_so = is_bun_runtime_temp_so(path_part);
         let is_temp_so = (path_part.starts_with("/tmp/")
             || path_part.starts_with("/dev/shm/")
             || path_part.starts_with("/var/tmp/"))
             && !path_part.starts_with("/tmp/.mount_")
+            && !is_bun_temp_so
             && (path_part.contains(".so") || line.contains(".so (deleted)"));
         if is_temp_so {
             let proc_label = format!("PID {pid}");
@@ -129,6 +131,25 @@ pub fn evaluate_process_maps(pid: u32, exe_path: &str, maps_content: &str) -> Ve
         }
     }
     Vec::new()
+}
+
+/// Returns `true` strictly for Bun single-file executable native library extractions
+/// (`/tmp/.bun-<uid>-<hex>.so`), e.g. `/tmp/.bun-1000-abcdef1234.so`, while keeping all
+/// arbitrary `/tmp/*.so` or `/dev/shm/*.so` injections flagged as `PROC007`.
+fn is_bun_runtime_temp_so(path_part: &str) -> bool {
+    let Some(rest) = path_part.strip_prefix("/tmp/.bun-") else {
+        return false;
+    };
+    if rest.contains('/') || !rest.contains(".so") {
+        return false;
+    }
+    let Some((uid_part, tail)) = rest.split_once('-') else {
+        return false;
+    };
+    !uid_part.is_empty()
+        && uid_part.chars().all(|c| c.is_ascii_digit())
+        && !tail.is_empty()
+        && (tail.ends_with(".so") || tail.contains(".so."))
 }
 
 /// Parses Linux `/proc/net/tcp` hex remote IPv4 addresses for ESTABLISHED (`01`) connections

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BUILTIN_YARA_RULES: &str = include_str!("../../rules/arch_linux_threats.yar");
-pub const BUILTIN_RULES_VERSION: u32 = 5;
+pub const BUILTIN_RULES_VERSION: u32 = 6;
 
 #[derive(Debug, Clone)]
 pub enum YaraPatternKind {
@@ -898,10 +898,53 @@ pub fn scan_bytes_with_yara(filename: &str, data: &[u8]) -> Vec<Finding> {
     }
 }
 
+fn exec_start_line_is_suspicious(exec_line_lower: &str) -> bool {
+    exec_line_lower.contains("/tmp/")
+        || exec_line_lower.contains("/var/tmp/")
+        || exec_line_lower.contains("/dev/shm/")
+        || exec_line_lower.contains("curl ")
+        || exec_line_lower.contains("wget ")
+        || exec_line_lower.contains("bash -c")
+        || exec_line_lower.contains("sh -c")
+        || exec_line_lower.contains("base64")
+        || exec_line_lower.contains("python -c")
+        || exec_line_lower.contains("python3 -c")
+        || exec_line_lower.contains("/dev/tcp/")
+        || exec_line_lower.contains("nc ")
+        || exec_line_lower.contains("ncat ")
+        || exec_line_lower.contains("nohup ")
+        || exec_line_lower.contains("eval ")
+}
+
 fn script_has_active_systemd_backdoor_signal(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(data) else {
         return true;
     };
+
+    // When inline `ExecStart=` definitions exist (e.g. installer heredoc writing a `.service` unit),
+    // evaluate the ACTUAL `ExecStart=` command(s) instead of flagging legitimate service installers
+    // that merely use `curl` or `/tmp` elsewhere in the script.
+    let mut saw_exec_start = false;
+    let mut any_suspicious_exec_start = false;
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.starts_with("execstart=") || lower.starts_with("execstartpre=") {
+            saw_exec_start = true;
+            if exec_start_line_is_suspicious(&lower) {
+                any_suspicious_exec_start = true;
+            }
+        }
+    }
+    if saw_exec_start {
+        return any_suspicious_exec_start;
+    }
+
+    // Fallback for scripts without inline `ExecStart=` (e.g. downloading a payload to `/tmp/` and
+    // enabling a pre-dropped service): require an active non-comment, non-print suspicious line.
     for raw in text.lines() {
         let t = raw.trim();
         if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
@@ -972,6 +1015,8 @@ pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) 
     let is_legit_memfd = crate::analyzer::elf_deep::is_legitimate_memfd_runtime(filename, data);
     let is_legit_preload =
         crate::analyzer::elf_deep::is_legitimate_preload_inspector(filename, data);
+    let is_legit_policy_daemon =
+        crate::analyzer::elf_deep::is_legitimate_policy_daemon_binary(filename, data);
     let lower_path = filename.to_ascii_lowercase();
     let is_packaged_systemd_unit = (lower_path.contains("/usr/lib/systemd/user/")
         || lower_path.contains("/etc/systemd/user/")
@@ -983,6 +1028,9 @@ pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) 
             continue;
         }
         if rule.id == "YARA016" && is_legit_preload {
+            continue;
+        }
+        if rule.id == "YARA018" && is_legit_policy_daemon {
             continue;
         }
         if rule.id == "YARA002"
