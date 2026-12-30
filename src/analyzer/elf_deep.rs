@@ -30,17 +30,379 @@ fn embedded_ipv4_regex() -> &'static Regex {
     })
 }
 
+#[derive(Debug, Default)]
+struct ElfStructure<'a> {
+    is_elf: bool,
+    e_type: u16,
+    has_pt_interp: bool,
+    is_pie_executable: bool,
+    has_rwx_load: bool,
+    has_valid_sections: bool,
+    text_section: Option<&'a [u8]>,
+    exported_dyn_symbols: Vec<String>,
+    has_dynsym_table: bool,
+}
+
+fn read_u16(bytes: &[u8], off: usize, le: bool) -> Option<u16> {
+    let s: [u8; 2] = bytes.get(off..off.checked_add(2)?)?.try_into().ok()?;
+    Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+}
+
+fn read_u32(bytes: &[u8], off: usize, le: bool) -> Option<u32> {
+    let s: [u8; 4] = bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+}
+
+fn read_u64(bytes: &[u8], off: usize, le: bool) -> Option<u64> {
+    let s: [u8; 8] = bytes.get(off..off.checked_add(8)?)?.try_into().ok()?;
+    Some(if le { u64::from_le_bytes(s) } else { u64::from_be_bytes(s) })
+}
+
+fn read_cstr(table: &[u8], off: usize) -> Option<&str> {
+    let tail = table.get(off..)?;
+    let end = memchr::memchr(0, tail).unwrap_or(tail.len());
+    std::str::from_utf8(&tail[..end]).ok()
+}
+
+fn dynamic_table_has_df_1_pie(bytes: &[u8], dyn_off: usize, dyn_sz: usize, is_64: bool, le: bool) -> bool {
+    const DT_NULL: u64 = 0;
+    const DT_FLAGS_1: u64 = 0x6fff_fffb;
+    const DF_1_PIE: u64 = 0x0800_0000;
+
+    let Some(dyn_end) = dyn_off.checked_add(dyn_sz) else {
+        return false;
+    };
+    let Some(table) = bytes.get(dyn_off..dyn_end) else {
+        return false;
+    };
+    let ent_size = if is_64 { 16 } else { 8 };
+    let count = (table.len() / ent_size).min(512);
+    for i in 0..count {
+        let off = i * ent_size;
+        let (tag, val) = if is_64 {
+            let Some(t) = read_u64(table, off, le) else {
+                break;
+            };
+            let Some(v) = read_u64(table, off + 8, le) else {
+                break;
+            };
+            (t, v)
+        } else {
+            let Some(t) = read_u32(table, off, le) else {
+                break;
+            };
+            let Some(v) = read_u32(table, off + 4, le) else {
+                break;
+            };
+            (t as u64, v as u64)
+        };
+        if tag == DT_NULL {
+            break;
+        }
+        if tag == DT_FLAGS_1 && (val & DF_1_PIE) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Lightweight, panic-free ELF32/ELF64 parser extracting e_type, PT_INTERP, DF_1_PIE, RWX PT_LOAD,
+/// `.text` section slice, and exported `.dynsym` symbols (defined symbols with st_shndx != 0).
+fn parse_elf_structure(bytes: &[u8]) -> ElfStructure<'_> {
+    let mut info = ElfStructure::default();
+    if bytes.len() < 52 || &bytes[..4] != b"\x7fELF" {
+        return info;
+    }
+    info.is_elf = true;
+    let is_64 = bytes[4] == 2;
+    let is_32 = bytes[4] == 1;
+    if !is_64 && !is_32 {
+        return info;
+    }
+    let le = bytes[5] != 2;
+    info.e_type = read_u16(bytes, 16, le).unwrap_or(0);
+
+    let (phoff, shoff, phentsize, phnum, shentsize, shnum, shstrndx) = if is_64 {
+        if bytes.len() < 64 {
+            return info;
+        }
+        (
+            read_u64(bytes, 32, le).unwrap_or(0) as usize,
+            read_u64(bytes, 40, le).unwrap_or(0) as usize,
+            read_u16(bytes, 54, le).unwrap_or(0) as usize,
+            read_u16(bytes, 56, le).unwrap_or(0) as usize,
+            read_u16(bytes, 58, le).unwrap_or(0) as usize,
+            read_u16(bytes, 60, le).unwrap_or(0) as usize,
+            read_u16(bytes, 62, le).unwrap_or(0) as usize,
+        )
+    } else {
+        (
+            read_u32(bytes, 28, le).unwrap_or(0) as usize,
+            read_u32(bytes, 32, le).unwrap_or(0) as usize,
+            read_u16(bytes, 42, le).unwrap_or(0) as usize,
+            read_u16(bytes, 44, le).unwrap_or(0) as usize,
+            read_u16(bytes, 46, le).unwrap_or(0) as usize,
+            read_u16(bytes, 48, le).unwrap_or(0) as usize,
+            read_u16(bytes, 50, le).unwrap_or(0) as usize,
+        )
+    };
+
+    // Parse Program Headers (PT_INTERP = 3, PT_DYNAMIC = 2, PT_LOAD = 1 with PF_W|PF_X = 3)
+    if phoff > 0 && phentsize >= 32 && phnum > 0 && phnum <= 256 {
+        for i in 0..phnum {
+            let Some(off) = phoff.checked_add(i * phentsize) else {
+                break;
+            };
+            let Some(p_type) = read_u32(bytes, off, le) else {
+                break;
+            };
+            if p_type == 3 {
+                info.has_pt_interp = true;
+            } else if p_type == 2 {
+                // PT_DYNAMIC: check DT_FLAGS_1 for DF_1_PIE (0x0800_0000) to catch static-PIE too
+                let (dyn_off, dyn_sz) = if is_64 {
+                    (
+                        read_u64(bytes, off + 8, le).unwrap_or(0) as usize,
+                        read_u64(bytes, off + 32, le).unwrap_or(0) as usize,
+                    )
+                } else {
+                    (
+                        read_u32(bytes, off + 4, le).unwrap_or(0) as usize,
+                        read_u32(bytes, off + 16, le).unwrap_or(0) as usize,
+                    )
+                };
+                if dynamic_table_has_df_1_pie(bytes, dyn_off, dyn_sz, is_64, le) {
+                    info.is_pie_executable = true;
+                }
+            } else if p_type == 1 {
+                let p_flags = if is_64 {
+                    read_u32(bytes, off + 4, le).unwrap_or(0)
+                } else {
+                    read_u32(bytes, off + 24, le).unwrap_or(0)
+                };
+                // PF_X = 1, PF_W = 2 -> RWX when (p_flags & 3) == 3
+                if (p_flags & 3) == 3 {
+                    info.has_rwx_load = true;
+                }
+            }
+        }
+    }
+
+    // Parse Section Headers (`.text` slice, `SHT_DYNAMIC`, & `.dynsym` exported functions)
+    let min_sh = if is_64 { 64 } else { 40 };
+    if shoff == 0 || shentsize < min_sh || shnum == 0 || shnum > 512 {
+        return info;
+    }
+    let Some(table_end) = shoff.checked_add(shnum * shentsize) else {
+        return info;
+    };
+    if table_end > bytes.len() {
+        return info;
+    }
+    info.has_valid_sections = true;
+
+    let read_sh = |idx: usize| -> Option<(u32, u32, usize, usize, u32, usize)> {
+        if idx >= shnum {
+            return None;
+        }
+        let off = shoff + idx * shentsize;
+        let sh_name = read_u32(bytes, off, le)?;
+        let sh_type = read_u32(bytes, off + 4, le)?;
+        let (sh_offset, sh_size, sh_link, sh_entsize) = if is_64 {
+            (
+                read_u64(bytes, off + 24, le)? as usize,
+                read_u64(bytes, off + 32, le)? as usize,
+                read_u32(bytes, off + 40, le)?,
+                read_u64(bytes, off + 56, le)? as usize,
+            )
+        } else {
+            (
+                read_u32(bytes, off + 16, le)? as usize,
+                read_u32(bytes, off + 20, le)? as usize,
+                read_u32(bytes, off + 24, le)?,
+                read_u32(bytes, off + 36, le)? as usize,
+            )
+        };
+        Some((sh_name, sh_type, sh_offset, sh_size, sh_link, sh_entsize))
+    };
+
+    let shstrtab: Option<&[u8]> = read_sh(shstrndx).and_then(|(_, _, off, sz, _, _)| {
+        bytes.get(off..off.checked_add(sz)?)
+    });
+
+    for idx in 0..shnum {
+        let Some((sh_name, sh_type, sh_offset, sh_size, sh_link, sh_entsize)) = read_sh(idx) else {
+            continue;
+        };
+        if let Some(strtab) = shstrtab {
+            if read_cstr(strtab, sh_name as usize) == Some(".text") {
+                if let Some(end) = sh_offset.checked_add(sh_size) {
+                    if let Some(sec) = bytes.get(sh_offset..end) {
+                        info.text_section = Some(sec);
+                    }
+                }
+            }
+        }
+        // SHT_DYNAMIC = 6 (fallback when PT_DYNAMIC is absent)
+        if sh_type == 6 && !info.is_pie_executable {
+            if dynamic_table_has_df_1_pie(bytes, sh_offset, sh_size, is_64, le) {
+                info.is_pie_executable = true;
+            }
+        }
+        // SHT_DYNSYM = 11
+        if sh_type == 11 {
+            let sym_size = if is_64 {
+                sh_entsize.max(24)
+            } else {
+                sh_entsize.max(16)
+            };
+            let Some(sym_end) = sh_offset.checked_add(sh_size) else {
+                continue;
+            };
+            let Some(sym_data) = bytes.get(sh_offset..sym_end) else {
+                continue;
+            };
+            let Some((_, _, str_off, str_sz, _, _)) = read_sh(sh_link as usize) else {
+                continue;
+            };
+            let Some(dynstr) = str_off
+                .checked_add(str_sz)
+                .and_then(|e| bytes.get(str_off..e))
+            else {
+                continue;
+            };
+            info.has_dynsym_table = true;
+            let count = (sym_data.len() / sym_size).min(4096);
+            for s_idx in 0..count {
+                let s_off = s_idx * sym_size;
+                let Some(st_name) = read_u32(sym_data, s_off, le) else {
+                    break;
+                };
+                let (st_info, st_shndx) = if is_64 {
+                    let Some(&sti) = sym_data.get(s_off + 4) else {
+                        break;
+                    };
+                    let Some(shx) = read_u16(sym_data, s_off + 6, le) else {
+                        break;
+                    };
+                    (sti, shx)
+                } else {
+                    let Some(&sti) = sym_data.get(s_off + 12) else {
+                        break;
+                    };
+                    let Some(shx) = read_u16(sym_data, s_off + 14, le) else {
+                        break;
+                    };
+                    (sti, shx)
+                };
+                let bind = st_info >> 4;
+                // Defined/exported symbol: st_shndx != SHN_UNDEF (0) and STB_GLOBAL(1) or STB_WEAK(2)
+                if st_shndx != 0 && (bind == 1 || bind == 2) {
+                    if let Some(name) = read_cstr(dynstr, st_name as usize) {
+                        if !name.is_empty() {
+                            info.exported_dyn_symbols.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    info
+}
+
+/// Detects known legitimate self-extracting / bundled ELF formats (PyInstaller, AppImage, SquashFS)
+/// whose high byte entropy comes from compressed assets rather than malware encryption.
+fn detect_known_bundler(display_path: &str, bytes: &[u8]) -> Option<&'static str> {
+    if display_path.to_ascii_lowercase().ends_with(".appimage")
+        || (bytes.len() >= 12 && &bytes[8..11] == b"AI\x02")
+    {
+        return Some("AppImage");
+    }
+    // PyInstaller CArchive cookie: `MEI\014\013\012\013\016` (stored near EOF / overlay)
+    const PYINSTALLER_MAGIC: &[u8] = b"MEI\x0c\x0b\x0a\x0b\x0e";
+    let tail_start = bytes.len().saturating_sub(2 * 1024 * 1024);
+    if memchr::memmem::find(&bytes[tail_start..], PYINSTALLER_MAGIC).is_some()
+        || memchr::memmem::find(bytes, PYINSTALLER_MAGIC).is_some()
+    {
+        return Some("PyInstaller");
+    }
+    if bytes.len() > 64 * 1024
+        && memchr::memmem::find(&bytes[32 * 1024..], b"hsqs").is_some()
+        && (memchr::memmem::find(bytes, b"squashfs").is_some()
+            || memchr::memmem::find(bytes, b"AppRun").is_some())
+    {
+        return Some("SquashFS");
+    }
+    None
+}
+
+fn is_known_runtime_shared_lib(display_path: &str) -> bool {
+    let trimmed = display_path.trim();
+    if trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+    {
+        return false;
+    }
+    let fname = std::path::Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    const KNOWN_PREFIXES: &[&str] = &[
+        "libflutter_linux_gtk",
+        "libflutter",
+        "libcef",
+        "libasan",
+        "libubsan",
+        "libtsan",
+        "liblsan",
+        "libjemalloc",
+        "libtcmalloc",
+        "libmimalloc",
+        "libelectron",
+        "libchromium",
+        "libnode",
+        "libvulkan",
+        "libglx",
+        "libegl",
+        "libnvidia",
+        "libcuda",
+        "libgtk",
+        "libwebkit",
+        "libjavascriptcore",
+        "libqt",
+        "libllvm",
+        "libclang",
+        "libstdc++",
+        "libc.so",
+        "libdl.so",
+        "libpthread.so",
+        "libffmpeg",
+        "libv8",
+        "libskia",
+    ];
+    if KNOWN_PREFIXES.iter().any(|p| fname.starts_with(p)) {
+        return true;
+    }
+    // System-only preload utilities (`libfakeroot`, `libeatmydata`) only when under /usr/lib*
+    (trimmed.starts_with("/usr/lib/") || trimmed.starts_with("/usr/lib32/"))
+        && (fname.starts_with("libfakeroot") || fname.starts_with("libeatmydata"))
+}
+
 /// Performs deep heuristic analysis on an ELF binary or AppImage byte buffer:
-/// - Packer / obfuscation detection (UPX + high Shannon entropy)
+/// - Packer / obfuscation detection (UPX + `.text` section Shannon entropy + PyInstaller/AppImage recognition)
 /// - Fileless execution (`memfd_create` + `fexecve` / `/proc/self/fd/`)
-/// - Process memory injection (`ptrace` + `/proc/` mem access)
-/// - Userland / Kernel rootkit vectors (`/etc/ld.so.preload`, `init_module` / `finit_module`)
+/// - Process memory injection (`ptrace` write primitives / `process_vm_writev`)
+/// - Userland / Kernel rootkit vectors (`/etc/ld.so.preload`, `init_module` / `finit_module`, `.dynsym` libc hooks)
 /// - Cryptominers (`xmrig`, `stratum+tcp://`, `kdevtmpfsi`)
 /// - Browser / wallet infostealers (`Login Data` + `Local State`)
 /// - Embedded raw public IPv4 C2 URLs
 pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let contains = |needle: &[u8]| !needle.is_empty() && memchr::memmem::find(bytes, needle).is_some();
+    let elf = parse_elf_structure(bytes);
 
     // 1. /etc/ld.so.preload userland rootkit reference
     if contains(b"/etc/ld.so.preload") {
@@ -136,25 +498,41 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 5. Process memory injection (`ptrace` + `/proc/%d/mem` or `process_vm_writev`)
-    if ((contains(b"ptrace")
+    // 5. Process memory injection: strictly distinguish WRITE primitives (`process_vm_writev`,
+    //    `PTRACE_POKETEXT`, `PTRACE_POKEDATA`, `/proc/%d/mem`) from read-only crashdump `ptrace`.
+    let has_mem_write_primitive = (contains(b"ptrace")
         && (contains(b"/proc/%d/mem") || contains(b"PTRACE_POKETEXT") || contains(b"PTRACE_POKEDATA")))
-        || (contains(b"process_vm_writev") && contains(b"ptrace")))
-        && !is_legitimate_debugger_or_sandbox(display_path)
-    {
-        findings.push(Finding {
-            rule_id: "ELF008".to_string(),
-            severity: Severity::High,
-            category: Category::PrivilegeEscalation,
-            title_tr: format!("Süreç belleği enjeksiyonu (ptrace / process_vm_writev): {display_path}"),
-            title_en: format!("Process memory injection primitives (ptrace / process_vm_writev): {display_path}"),
-            explanation_tr: "Çalıştırılabilir dosya başka bir sürecin belleğine doğrudan kod yazmaya (ptrace PTRACE_POKETEXT / /proc/pid/mem / process_vm_writev) yönelik düşük seviye izler içeriyor.".to_string(),
-            explanation_en: "Binary contains low-level process memory injection primitives (ptrace code write or process_vm_writev).".to_string(),
-            file: Some(display_path.to_string()),
-            line: None,
-            snippet: Some("ptrace + process memory write".to_string()),
-            points: 45,
-        });
+        || (contains(b"process_vm_writev") && contains(b"ptrace"));
+    if has_mem_write_primitive {
+        if is_legitimate_debugger_or_crash_reporter(display_path) {
+            findings.push(Finding {
+                rule_id: "ELF008".to_string(),
+                severity: Severity::Info,
+                category: Category::PrivilegeEscalation,
+                title_tr: format!("Hata ayıklayıcı / çökme toplayıcı ptrace kullanımı: {display_path}"),
+                title_en: format!("Legitimate debugger or crash handler ptrace usage: {display_path}"),
+                explanation_tr: "Bu dosya bilinen bir hata ayıklayıcı veya Electron/Chromium çökme toplayıcısıdır (chrome_crashpad_handler / gdb / strace); bellek enjeksiyonu değil bilgilendirmedir.".to_string(),
+                explanation_en: "Recognized debugger or Chromium/Electron crash reporter using ptrace legitimately (informational).".to_string(),
+                file: Some(display_path.to_string()),
+                line: None,
+                snippet: Some("Bilinen hata ayıklayıcı / crashpad".to_string()),
+                points: 0,
+            });
+        } else {
+            findings.push(Finding {
+                rule_id: "ELF008".to_string(),
+                severity: Severity::High,
+                category: Category::PrivilegeEscalation,
+                title_tr: format!("Süreç belleği enjeksiyonu (ptrace / process_vm_writev): {display_path}"),
+                title_en: format!("Process memory injection primitives (ptrace / process_vm_writev): {display_path}"),
+                explanation_tr: "Çalıştırılabilir dosya başka bir sürecin belleğine doğrudan kod yazmaya (ptrace PTRACE_POKETEXT / /proc/pid/mem / process_vm_writev) yönelik düşük seviye izler içeriyor.".to_string(),
+                explanation_en: "Binary contains low-level process memory injection primitives (ptrace code write or process_vm_writev).".to_string(),
+                file: Some(display_path.to_string()),
+                line: None,
+                snippet: Some("ptrace + process memory write".to_string()),
+                points: 45,
+            });
+        }
     }
 
     // 6. Kernel module / kmem rootkit loading inside non-kmod binaries
@@ -177,81 +555,200 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
         });
     }
 
-    // 7. Userland LD_PRELOAD shared-library rootkit (`dlsym` + `RTLD_NEXT` + directory/PAM hiding hooks)
-    let is_shared_lib = display_path.contains(".so")
-        || (bytes.len() >= 18 && bytes[16] == 3 && bytes[17] == 0); // ET_DYN
-    if is_shared_lib
-        && contains(b"dlsym")
-        && (contains(b"readdir64") || contains(b"readdir"))
-        && (contains(b"/etc/ld.so.preload")
-            || contains(b"pam_authenticate")
+    // 7. Userland LD_PRELOAD shared-library rootkit (`ELF010`):
+    //    - Must be a true shared library (`ET_DYN` WITHOUT `PT_INTERP` and WITHOUT `DF_1_PIE`,
+    //      excluding both dynamic PIE and static-PIE executables such as `uv` & `chrome_crashpad_handler`).
+    //    - Exempt known large runtime libraries (`libflutter_linux_gtk.so`, `libcef.so`, `libasan.so`, `libjemalloc.so`, etc.) unless `/etc/ld.so.preload` is embedded.
+    //    - When `.dynsym` is present: exporting hooked libc/PAM symbols alongside `dlsym` is sufficient
+    //      (note: `RTLD_NEXT` is a C macro `(void*)-1L` and does NOT appear as ASCII in compiled `.so` binaries).
+    let has_so_name = display_path.to_ascii_lowercase().contains(".so");
+    let is_true_shared_lib =
+        elf.is_elf && elf.e_type == 3 && !elf.has_pt_interp && !elf.is_pie_executable;
+    let is_known_runtime =
+        is_known_runtime_shared_lib(display_path) && !contains(b"/etc/ld.so.preload");
+    if is_true_shared_lib && !is_known_runtime && (contains(b"dlsym") || contains(b"__libc_dlsym")) {
+        const HOOKED_EXPORTS: &[&str] = &[
+            "readdir",
+            "readdir64",
+            "open",
+            "openat",
+            "open64",
+            "openat64",
+            "__lxstat",
+            "__lxstat64",
+            "__xstat",
+            "lstat",
+            "stat",
+            "accept",
+            "getdents",
+            "getdents64",
+            "pam_authenticate",
+            "pam_sm_authenticate",
+        ];
+        let has_preload_or_hide_marker = contains(b"/etc/ld.so.preload")
             || contains(b"hide_pid")
             || contains(b"MAGIC_GID")
-            || contains(b"__lxstat"))
-    {
-        findings.push(Finding {
-            rule_id: "ELF010".to_string(),
-            severity: Severity::Critical,
-            category: Category::PrivilegeEscalation,
-            title_tr: format!("LD_PRELOAD kullanıcı-alanı rootkit kütüphanesi şüphesi: {display_path}"),
-            title_en: format!("Suspected LD_PRELOAD userland rootkit shared library: {display_path}"),
-            explanation_tr: "Paylaşılan kütüphane dlsym/readdir kancalaması ile dosya/süreç gizleme veya PAM parola yakalama (userland rootkit) belirtileri gösteriyor.".to_string(),
-            explanation_en: "Shared object hooks readdir/PAM via dlsym, a classic Linux LD_PRELOAD userland rootkit technique.".to_string(),
-            file: Some(display_path.to_string()),
-            line: None,
-            snippet: Some("dlsym + readdir/PAM hook".to_string()),
-            points: 65,
-        });
+            || contains(b"pam_authenticate")
+            || contains(b"__lxstat");
+        let reasonable_rootkit_size = bytes.len() <= 8 * 1024 * 1024;
+
+        let matched_export: Option<String> = if elf.has_dynsym_table {
+            // Real compiled ELF: check ACTUAL exported libc/PAM hook symbols (defined in .dynsym, not imports)
+            let exported_hooks: Vec<&str> = elf
+                .exported_dyn_symbols
+                .iter()
+                .map(String::as_str)
+                .filter(|sym| HOOKED_EXPORTS.contains(sym))
+                .collect();
+            if !exported_hooks.is_empty()
+                && (reasonable_rootkit_size || contains(b"/etc/ld.so.preload"))
+            {
+                Some(format!(
+                    "dlsym + .dynsym exported hooks: {}",
+                    exported_hooks.join(", ")
+                ))
+            } else {
+                None
+            }
+        } else {
+            // Stripped/minimal ELF without `.dynsym`: require `.so` name + strict rootkit marker combo
+            if has_so_name
+                && bytes.len() <= 4 * 1024 * 1024
+                && (contains(b"readdir64") || contains(b"readdir") || contains(b"pam_authenticate"))
+                && has_preload_or_hide_marker
+            {
+                Some("dlsym + readdir/PAM rootkit indicators".to_string())
+            } else {
+                None
+            }
+        };
+
+        if let Some(evidence) = matched_export {
+            findings.push(Finding {
+                rule_id: "ELF010".to_string(),
+                severity: Severity::Critical,
+                category: Category::PrivilegeEscalation,
+                title_tr: format!("LD_PRELOAD kullanıcı-alanı rootkit kütüphanesi şüphesi: {display_path}"),
+                title_en: format!("Suspected LD_PRELOAD userland rootkit shared library: {display_path}"),
+                explanation_tr: "Paylaşılan kütüphane dlsym ile birlikte kritik libc/PAM sembollerini (.dynsym) dışa aktararak dosya/süreç gizleme veya parola yakalama belirtisi gösteriyor.".to_string(),
+                explanation_en: "Shared object exports hooked libc/PAM symbols in .dynsym alongside dlsym, a classic Linux LD_PRELOAD userland rootkit pattern.".to_string(),
+                file: Some(display_path.to_string()),
+                line: None,
+                snippet: Some(evidence),
+                points: 65,
+            });
+        }
     }
 
-    // 8. UPX Packer + High Shannon Entropy (Zero-day packed malware heuristic)
+    // 8. UPX Packer & Section-aware High Shannon Entropy (`ELF005` / `ELF006`)
     let is_upx = contains(b"UPX!") && (contains(b"UPX0") || contains(b"UPX1"));
     let sample_len = bytes.len().min(2 * 1024 * 1024);
-    let entropy = shannon_entropy(&bytes[..sample_len]);
+    let whole_entropy = shannon_entropy(&bytes[..sample_len]);
+    let (measured_entropy, entropy_scope) = match elf.text_section {
+        Some(sec) if sec.len() >= 4096 => (
+            shannon_entropy(&sec[..sec.len().min(2 * 1024 * 1024)]),
+            ".text bölümü",
+        ),
+        _ => (whole_entropy, "tüm dosya"),
+    };
 
-    if is_upx && entropy >= 7.1 {
+    if is_upx && whole_entropy >= 7.1 {
         findings.push(Finding {
             rule_id: "ELF005".to_string(),
             severity: Severity::Medium,
             category: Category::Obfuscation,
             title_tr: format!(
                 "UPX ile sıkıştırılmış / gizlenmiş ikili dosya (Entropi: {:.2}): {display_path}",
-                entropy
+                whole_entropy
             ),
             title_en: format!(
                 "UPX-packed / obfuscated ELF binary (Entropy: {:.2}): {display_path}",
-                entropy
+                whole_entropy
             ),
             explanation_tr: "Dosya UPX ile sıkıştırılmış ve çok yüksek entropiye sahip. Zararlı yazılımlar antivirüs analizinden kaçmak için sıklıkla UPX paketleyici kullanır; resmi kaynak doğrulanmalıdır.".to_string(),
             explanation_en: "Binary is UPX-packed with high entropy, commonly used by Linux malware to evade static inspection.".to_string(),
             file: Some(display_path.to_string()),
             line: None,
-            snippet: Some(format!("UPX packed · Shannon entropy = {entropy:.2} / 8.00")),
+            snippet: Some(format!("UPX packed · Shannon entropy = {whole_entropy:.2} / 8.00")),
             points: 22,
         });
-    } else if !display_path.to_ascii_lowercase().ends_with(".appimage")
-        && bytes.len() >= 16 * 1024
-        && entropy >= 7.65
-    {
-        findings.push(Finding {
-            rule_id: "ELF006".to_string(),
-            severity: Severity::Medium,
-            category: Category::Obfuscation,
-            title_tr: format!(
-                "Olağan dışı yüksek entropili / şifreli ELF ikilisi ({:.2}/8.0): {display_path}",
-                entropy
-            ),
-            title_en: format!(
-                "Unusually high-entropy / encrypted ELF binary ({:.2}/8.0): {display_path}",
-                entropy
-            ),
-            explanation_tr: "Çalıştırılabilir dosya neredeyse tamamen rastgele/şifreli veriden oluşuyor; gömülü şifreli bir zararlı yük (packer/crypter) barındırıyor olabilir.".to_string(),
-            explanation_en: "Executable exhibits extreme byte entropy consistent with a custom packer or encrypted payload.".to_string(),
-            file: Some(display_path.to_string()),
-            line: None,
-            snippet: Some(format!("Shannon entropy = {entropy:.2} / 8.00")),
-            points: 20,
-        });
+    } else if bytes.len() >= 16 * 1024 {
+        if let Some(bundler) = detect_known_bundler(display_path, bytes) {
+            // Known bundler (PyInstaller / AppImage / SquashFS): only warn if `.text` itself is encrypted + RWX
+            let text_encrypted = elf.text_section.is_some() && measured_entropy >= 7.65;
+            if text_encrypted && elf.has_rwx_load {
+                findings.push(Finding {
+                    rule_id: "ELF006".to_string(),
+                    severity: Severity::High,
+                    category: Category::Obfuscation,
+                    title_tr: format!(
+                        "RWX segmentli şifreli .text bölümü ({bundler}, {:.2}/8.0): {display_path}",
+                        measured_entropy
+                    ),
+                    title_en: format!(
+                        "Encrypted .text section with RWX PT_LOAD ({bundler}, {:.2}/8.0): {display_path}",
+                        measured_entropy
+                    ),
+                    explanation_tr: "Paketli ikilinin yürütülebilir .text bölümü olağan dışı yüksek entropiye ve hem yazılabilir hem çalıştırılabilir (RWX) bellek segmentine sahip.".to_string(),
+                    explanation_en: "Bundled binary exhibits encrypted .text entropy paired with a writable+executable (RWX) PT_LOAD segment.".to_string(),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(format!("{bundler} · .text entropy = {measured_entropy:.2}/8.00 · RWX PT_LOAD")),
+                    points: 35,
+                });
+            } else if bundler == "PyInstaller" && whole_entropy >= 7.65 {
+                findings.push(Finding {
+                    rule_id: "ELF006".to_string(),
+                    severity: Severity::Info,
+                    category: Category::Obfuscation,
+                    title_tr: format!(
+                        "{bundler} paketli Python/uygulama ikilisi (Entropi: {:.2}/8.0)",
+                        whole_entropy
+                    ),
+                    title_en: format!(
+                        "{bundler}-bundled executable (Entropy: {:.2}/8.0)",
+                        whole_entropy
+                    ),
+                    explanation_tr: "Yüksek dosya entropisi gömülü sıkıştırılmış PyInstaller arşivinden kaynaklanıyor (bilinen paketleyici; şifreli zararlı değildir).".to_string(),
+                    explanation_en: "High file entropy is caused by the embedded compressed PyInstaller payload (informational, not encrypted malware).".to_string(),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(format!("{bundler} overlay · .text = {measured_entropy:.2}/8.00")),
+                    points: 0,
+                });
+            }
+        } else {
+            let threshold = if elf.text_section.is_some() { 7.55 } else { 7.65 };
+            if measured_entropy >= threshold && (elf.has_rwx_load || !elf.has_valid_sections || measured_entropy >= 7.75) {
+                let sev = if elf.has_rwx_load {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                };
+                findings.push(Finding {
+                    rule_id: "ELF006".to_string(),
+                    severity: sev,
+                    category: Category::Obfuscation,
+                    title_tr: format!(
+                        "Olağan dışı yüksek entropili / şifreli ELF ikilisi ({entropy_scope}: {:.2}/8.0): {display_path}",
+                        measured_entropy
+                    ),
+                    title_en: format!(
+                        "Unusually high-entropy / encrypted ELF binary ({:.2}/8.0): {display_path}",
+                        measured_entropy
+                    ),
+                    explanation_tr: "Çalıştırılabilir dosya yürütülebilir kod bölümünde neredeyse tamamen rastgele/şifreli veriden oluşuyor; bilinmeyen bir packer/crypter barındırıyor olabilir.".to_string(),
+                    explanation_en: "Executable exhibits extreme entropy in its code section consistent with a custom packer or encrypted payload.".to_string(),
+                    file: Some(display_path.to_string()),
+                    line: None,
+                    snippet: Some(format!(
+                        "Shannon entropy ({entropy_scope}) = {measured_entropy:.2} / 8.00{}",
+                        if elf.has_rwx_load { " · RWX PT_LOAD" } else { "" }
+                    )),
+                    points: if elf.has_rwx_load { 32 } else { 20 },
+                });
+            }
+        }
     }
 
     // 9. Embedded raw public IPv4 HTTP/HTTPS URL inside binary (inspect both head 1 MiB and tail/overlay 1 MiB
@@ -289,20 +786,139 @@ pub fn analyze_elf_deep(display_path: &str, bytes: &[u8]) -> Vec<Finding> {
     findings
 }
 
-fn is_legitimate_debugger_or_sandbox(display_path: &str) -> bool {
-    if is_legitimate_sandbox_binary(display_path) {
-        return true;
-    }
-    let Some(fname) = std::path::Path::new(display_path.trim())
-        .file_name()
-        .and_then(|n| n.to_str())
-    else {
+fn has_trusted_system_install_root(path: &str) -> bool {
+    if path.contains("..") {
         return false;
+    }
+    const TRUSTED_ROOTS: &[&str] = &[
+        "/usr/bin/",
+        "/usr/lib/",
+        "/usr/lib32/",
+        "/usr/libexec/",
+        "/opt/",
+    ];
+    TRUSTED_ROOTS.iter().any(|r| path.starts_with(r))
+}
+
+/// Verifies on Arch Linux that an existing on-disk file is owned by a pacman package AND
+/// has not been altered relative to the package's mtree manifest (hash/size/mtime).
+/// When `pacman` is not installed (e.g. non-Arch test hosts) or the path is synthetic, returns `None`.
+fn verify_pacman_owned_and_unmodified(path: &str) -> Option<bool> {
+    if !std::path::Path::new(path).is_file() {
+        return None;
+    }
+    let owner_out = std::process::Command::new("pacman")
+        .args(["-Qoq", path])
+        .output()
+        .ok()?;
+    if !owner_out.status.success() {
+        // pacman IS installed, and this file is NOT owned by any package (spoof/drop!)
+        return Some(false);
+    }
+    let pkg = String::from_utf8_lossy(&owner_out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if pkg.is_empty() {
+        return Some(false);
+    }
+    // Verify package mtree integrity for this specific file (hash/size check)
+    if let Ok(chk) = std::process::Command::new("pacman")
+        .args(["-Qkk", &pkg])
+        .output()
+    {
+        if !chk.status.success() {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&chk.stdout),
+                String::from_utf8_lossy(&chk.stderr)
+            );
+            // Only reject if THIS exact path failed mtree verification (ignore unrelated config files)
+            if combined.lines().any(|l| l.contains(path) && (l.contains("mismatch") || l.contains("modified") || l.contains("MD5") || l.contains("SHA256") || l.contains("Size"))) {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+fn is_legitimate_debugger_or_crash_reporter(display_path: &str) -> bool {
+    let trimmed = display_path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/var/tmp/")
+        || trimmed.starts_with("/dev/shm/")
+        || trimmed.starts_with("/home/")
+        || trimmed.starts_with("/root/")
+    {
+        return false;
+    }
+
+    // Archive member (`outer :: /inner`): only allow Chromium/Electron crashpad inside packaged `opt/` or `usr/lib/` layout
+    if let Some((_outer, inner)) = trimmed.split_once(" :: ") {
+        let norm_inner = inner.trim_start_matches('/');
+        let in_pkg_layout = norm_inner.starts_with("opt/")
+            || norm_inner.starts_with("usr/lib/")
+            || norm_inner.starts_with("usr/lib32/");
+        if !in_pkg_layout || norm_inner.contains("..") {
+            return false;
+        }
+        let lower_name = std::path::Path::new(norm_inner)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return lower_name == "chrome_crashpad_handler"
+            || lower_name == "crashpad_handler"
+            || lower_name.ends_with("crashpad_handler");
+    }
+
+    // Standalone file on disk MUST reside under a trusted system/package install root (`/usr/bin`, `/usr/lib`, `/opt`)
+    if !has_trusted_system_install_root(trimmed) {
+        return false;
+    }
+
+    let is_known_name = if is_legitimate_sandbox_binary(trimmed) {
+        true
+    } else {
+        let Some(fname) = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+        else {
+            return false;
+        };
+        let lower = fname.to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "gdb"
+                | "gdbserver"
+                | "lldb"
+                | "lldb-server"
+                | "strace"
+                | "ltrace"
+                | "valgrind"
+                | "rr"
+                | "perf"
+                | "dlv"
+                | "delve"
+                | "chrome_crashpad_handler"
+                | "crashpad_handler"
+                | "minidump-2-core"
+                | "breakpad"
+        ) || lower.ends_with("crashpad_handler")
     };
-    matches!(
-        fname.to_ascii_lowercase().as_str(),
-        "gdb" | "gdbserver" | "lldb" | "lldb-server" | "strace" | "ltrace" | "valgrind" | "rr" | "perf"
-    )
+
+    if !is_known_name {
+        return false;
+    }
+
+    // If file exists on an Arch host, require verified pacman ownership + intact mtree hash
+    match verify_pacman_owned_and_unmodified(trimmed) {
+        Some(verified) => verified,
+        None => true, // Non-Arch host or in-memory test path already restricted to trusted system root
+    }
 }
 
 fn is_legitimate_kmod_binary(display_path: &str) -> bool {

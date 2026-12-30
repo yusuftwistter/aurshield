@@ -82,12 +82,13 @@ const I18N = {
     modeQuickTitle: 'Hızlı Sistem Taraması',
     modeQuickDesc: 'Başlangıç betikleri, cron görevleri, rootkit kütüphaneleri, /tmp ve İndirilenler klasörünü saniyeler içinde tarar.',
     modeAppsTitle: 'Kurulu Uygulama Taraması',
-    modeAppsDesc: 'Kurulu AUR paketlerini, 3. parti depoları (Chaotic-AUR), Pamac/Octopi/Bauh önbelleklerini, AppImage dosyalarını ve kısayolları denetler.',
+    modeAppsDesc: 'Kurulu AUR paket dosyalarını (pacman -Ql / mtree bütünlüğü), 3. parti depoları (Chaotic-AUR), AppImage dosyalarını ve yerel ikilileri denetler.',
+    scanCacheBtn: 'Önbellek Taraması',
     protectedStoresTitle: 'Korunan Mağazalar & Topluluk Kaynakları',
     modeManualTitle: 'Manuel Klasör / Dosya Taraması',
     modeManualDesc: 'İndirdiğiniz bir dosyayı, USB belleği veya seçtiğiniz herhangi bir klasörü derinlemesine tarar.',
     modeFullTitle: 'Tam Sistem Taraması',
-    modeFullDesc: 'Hızlı tarama + kurulu uygulamalar + mağaza önbellekleri + /proc bellek ve /opt kapsamlı taraması.',
+    modeFullDesc: 'Hızlı tarama + kurulu uygulamalar + /proc bellek ve /opt kapsamlı taraması.',
     manualPathLabel: 'Taranacak Klasör veya Dosya Yolu',
     pickFolderBtn: 'Klasör Seç',
     pickFileBtn: 'Dosya Seç',
@@ -281,12 +282,13 @@ const I18N = {
     modeQuickTitle: 'Quick System Scan',
     modeQuickDesc: 'Scans startup scripts, cron jobs, LD_PRELOAD rootkits, /tmp, and Downloads in seconds.',
     modeAppsTitle: 'Installed Apps Scan',
-    modeAppsDesc: 'Audits installed AUR packages, 3rd-party repos (Chaotic-AUR), Pamac/Octopi/Bauh caches, AppImages, and shortcuts.',
+    modeAppsDesc: 'Audits installed AUR package files (pacman -Ql / mtree integrity), 3rd-party repos (Chaotic-AUR), AppImages, and local binaries.',
+    scanCacheBtn: 'Cache Scan',
     protectedStoresTitle: 'Protected App Stores & Community Sources',
     modeManualTitle: 'Manual Folder / File Scan',
     modeManualDesc: 'Deeply scans any downloaded file, USB drive, or custom folder you choose.',
     modeFullTitle: 'Full System Scan',
-    modeFullDesc: 'Comprehensive scan covering Quick Scan, Installed Apps, store caches, live /proc memory, and /opt.',
+    modeFullDesc: 'Comprehensive scan covering Quick Scan, Installed Apps, live /proc memory, and /opt.',
     manualPathLabel: 'Folder or File Path to Scan',
     pickFolderBtn: 'Browse Folder',
     pickFileBtn: 'Browse File',
@@ -573,16 +575,18 @@ function classifyFindingTarget(f) {
     };
   }
   if (raw.startsWith('/')) {
-    const slashIdx = raw.lastIndexOf('/');
-    const parentDir = slashIdx > 0 ? raw.slice(0, slashIdx) : null;
+    const hasInner = raw.includes(' :: ');
+    const diskPath = hasInner ? raw.split(' :: ')[0] : raw;
+    const slashIdx = diskPath.lastIndexOf('/');
+    const parentDir = slashIdx > 0 ? diskPath.slice(0, slashIdx) : null;
     return {
       kind: 'file',
-      pillText: tr ? 'DOSYA' : 'FILE',
+      pillText: hasInner ? (tr ? 'ARŞİV İÇİ' : 'ARCHIVE') : (tr ? 'DOSYA' : 'FILE'),
       pillClass: '',
       display: f.line ? `${raw}:${f.line}` : raw,
       copyValue: raw,
       aurPkg: null,
-      filePath: raw,
+      filePath: diskPath,
       parentDir
     };
   }
@@ -653,9 +657,12 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
           || clean.endsWith('/Applications')
           || clean.endsWith('/AppImages');
       };
+      const isInfoOnly = (f.severity || '').toLowerCase() === 'info';
       const tierBadge = isThreat
         ? `<span class="badge badge-danger">${tr ? 'Tehdit' : 'Threat'}</span>`
-        : `<span class="badge badge-warn">${tr ? 'Uyarı / İtibar' : 'Advisory'}</span>`;
+        : (isInfoOnly
+          ? `<span class="badge badge-info">${tr ? 'Bilgi (INFO)' : 'Info'}</span>`
+          : `<span class="badge badge-warn">${tr ? 'Uyarı / İtibar' : 'Advisory'}</span>`);
 
       const actionButtons = [];
       if (allowQuarantine && target.aurPkg) {
@@ -777,9 +784,10 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
           const idx = btn.dataset.qIdx;
           const f = findings[Number(idx)];
           if (!f?.file || !invoke) return;
+          const diskPath = f.file.split(' :: ')[0];
           try {
             const entry = await invoke('quarantine_file_cmd', {
-              filePath: f.file,
+              filePath: diskPath,
               reason: tr ? f.title_tr : f.title_en
             });
             btn.disabled = true;
@@ -799,9 +807,10 @@ function renderPlainReasons(container, findings, allowQuarantine = false) {
           const idx = btn.dataset.dIdx;
           const f = findings[Number(idx)];
           if (!f?.file || !invoke) return;
+          const diskPath = f.file.split(' :: ')[0];
           const dlg = document.getElementById('delete-confirm-dialog');
-          document.getElementById('delete-confirm-path').textContent = f.file;
-          dlg._pendingDelete = { filePath: f.file, idx, container: listRoot, btn };
+          document.getElementById('delete-confirm-path').textContent = diskPath;
+          dlg._pendingDelete = { filePath: diskPath, idx, container: listRoot, btn };
           dlg.showModal();
         });
       });
@@ -962,9 +971,17 @@ function renderAvReport(rep) {
   const durStr = rep.duration_ms >= 1000
     ? `${(rep.duration_ms / 1000).toFixed(1)} sn`
     : `${rep.duration_ms} ms`;
+  const sevCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const f of (rep.findings || [])) {
+    const s = (f.severity || 'info').toLowerCase();
+    if (s in sevCounts) sevCounts[s] += 1;
+  }
+  const sevSummary = tr
+    ? `${sevCounts.critical} Kritik · ${sevCounts.high} Yüksek · ${sevCounts.medium} Orta · ${sevCounts.low + sevCounts.info} Bilgi`
+    : `${sevCounts.critical} Critical · ${sevCounts.high} High · ${sevCounts.medium} Medium · ${sevCounts.low + sevCounts.info} Info`;
   document.getElementById('av-result-stats').textContent = tr
-    ? `${rep.files_scanned.toLocaleString()} dosya tarandı · ${rep.apps_checked.toLocaleString()} uygulama/süreç denetlendi · ${threats} tehdit · ${warnings} uyarı · ${durStr}`
-    : `${rep.files_scanned.toLocaleString()} files scanned · ${rep.apps_checked.toLocaleString()} apps/processes checked · ${threats} threats · ${warnings} advisories · ${durStr}`;
+    ? `${rep.files_scanned.toLocaleString()} dosya · ${rep.apps_checked.toLocaleString()} uygulama/süreç · ${sevSummary} · ${durStr}`
+    : `${rep.files_scanned.toLocaleString()} files · ${rep.apps_checked.toLocaleString()} apps/processes · ${sevSummary} · ${durStr}`;
 
   const limitNotice = document.getElementById('av-limit-notice');
   if (limitNotice) {
@@ -1027,6 +1044,7 @@ async function startAntivirusScan(modeOverride = null) {
   const prog = document.getElementById('av-progress-card');
   const startBtn = document.getElementById('av-start-btn');
   const procBtn = document.getElementById('av-proc-btn');
+  const cacheBtn = document.getElementById('av-cache-btn');
   const cancelBtn = document.getElementById('av-cancel-btn');
 
   // Reset live progress stats
@@ -1043,6 +1061,7 @@ async function startAntivirusScan(modeOverride = null) {
   prog.classList.remove('hidden');
   startBtn.disabled = true;
   if (procBtn) procBtn.disabled = true;
+  if (cacheBtn) cacheBtn.disabled = true;
   if (cancelBtn) {
     cancelBtn.disabled = false;
     cancelBtn.textContent = t('stopScanBtn');
@@ -1066,6 +1085,7 @@ async function startAntivirusScan(modeOverride = null) {
     prog.classList.add('hidden');
     startBtn.disabled = false;
     if (procBtn) procBtn.disabled = false;
+    if (cacheBtn) cacheBtn.disabled = false;
   }
 }
 
@@ -1119,6 +1139,7 @@ async function pickPathIntoInput(inputId, pickDir) {
 
 document.getElementById('av-start-btn').addEventListener('click', () => startAntivirusScan());
 document.getElementById('av-proc-btn')?.addEventListener('click', () => startAntivirusScan('processes'));
+document.getElementById('av-cache-btn')?.addEventListener('click', () => startAntivirusScan('cache'));
 document.getElementById('av-manual-form')?.addEventListener('submit', e => {
   e.preventDefault();
   startAntivirusScan('manual');
@@ -1453,6 +1474,7 @@ function rescanFromHistoryEntry(entry) {
   const modeMap = {
     quick: 'quick',
     installed_apps: 'apps',
+    aur_cache: 'cache',
     processes: 'processes',
     full: 'full',
     manual_path: 'manual'

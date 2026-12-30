@@ -207,6 +207,20 @@ enum Commands {
         #[arg(long)]
         status: bool,
     },
+
+    /// Yerel bir dosyayı SHA-256 özetiyle güvenilir listeye (allowlist) ekler, listeler veya kaldırır
+    Allow {
+        /// Güvenilir listeye eklenecek dosya yolu (SHA-256 değişirse uyarı otomatik geri döner)
+        file: Option<String>,
+
+        /// Güvenilir dosya listesini göster
+        #[arg(long)]
+        list: bool,
+
+        /// Belirtilen yolu güvenilir listeden kaldır
+        #[arg(long)]
+        remove: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -217,8 +231,10 @@ enum AvAction {
         #[arg(long)]
         if_not_paused: bool,
     },
-    /// Kurulu AUR uygulamaları, 3. parti depolar, mağaza önbellekleri ve AppImage'ları tara
+    /// Kurulu AUR uygulamaları, 3. parti depolar, aktif ikililer ve AppImage'ları tara
     Apps,
+    /// AUR ve mağaza derleme önbelleklerini (~/.cache/paru/clone, ~/.cache/yay, pamac) isteğe bağlı tara
+    Cache,
     /// Canlı bellek ve çalışan süreç taraması (/proc: fileless memfd, gizli madenci, LD_PRELOAD)
     Processes,
     /// Seçilen bir dosya veya klasörü manuel tara
@@ -473,12 +489,14 @@ fn main() {
                 }
                 AvAction::Quick { .. }
                 | AvAction::Apps
+                | AvAction::Cache
                 | AvAction::Processes
                 | AvAction::Path { .. }
                 | AvAction::Full => {
                     let mode = match action {
                         AvAction::Quick { .. } => AvScanMode::Quick,
                         AvAction::Apps => AvScanMode::InstalledApps,
+                        AvAction::Cache => AvScanMode::AurCache,
                         AvAction::Processes => AvScanMode::Processes,
                         AvAction::Path { target } => AvScanMode::ManualPath(target),
                         AvAction::Full => AvScanMode::Full,
@@ -970,6 +988,97 @@ fn main() {
                 Err(e) => {
                     eprintln!("{} {e}", "[HATA]".red().bold());
                     process::exit(2);
+                }
+            }
+        }
+
+        Commands::Allow { file, list, remove } => {
+            use aurshield::settings::{trust_local_file, AppSettings};
+
+            if let Some(rm_path) = remove {
+                let mut settings = AppSettings::load();
+                let target_canon = std::fs::canonicalize(&rm_path)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| rm_path.trim().to_string());
+                let before = settings.trusted_files.len();
+                settings
+                    .trusted_files
+                    .retain(|e| e.path != target_canon && e.path != rm_path.trim());
+                let removed = before.saturating_sub(settings.trusted_files.len());
+                if let Err(e) = settings.save() {
+                    eprintln!("{} Ayarlar kaydedilemedi: {e}", "[HATA]".red().bold());
+                    process::exit(2);
+                }
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "removed": removed, "path": target_canon })
+                    );
+                } else if removed > 0 {
+                    println!(
+                        "{} '{}' güvenilir listeden kaldırıldı.",
+                        "[ALLOWLIST]".green().bold(),
+                        target_canon
+                    );
+                } else {
+                    println!(
+                        "{} '{}' güvenilir listede bulunamadı.",
+                        "[ALLOWLIST]".yellow().bold(),
+                        target_canon
+                    );
+                }
+            } else if list || file.is_none() {
+                let settings = AppSettings::load();
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&settings.trusted_files).unwrap_or_default()
+                    );
+                } else if settings.trusted_files.is_empty() {
+                    println!(
+                        "{} Henüz SHA-256 ile güvenilen yerel dosya yok. Eklemek için: aurshield allow <dosya>",
+                        "[ALLOWLIST]".cyan().bold()
+                    );
+                } else {
+                    println!(
+                        "{} SHA-256 sabitlemeli güvenilir dosyalar ({}):",
+                        "[ALLOWLIST]".cyan().bold(),
+                        settings.trusted_files.len()
+                    );
+                    for entry in &settings.trusted_files {
+                        let short_sha: String = entry.sha256.chars().take(16).collect();
+                        println!(
+                            "  • {}  (sha256: {}… | {})",
+                            entry.path.bold(),
+                            short_sha.dimmed(),
+                            entry.added_at.dimmed()
+                        );
+                    }
+                }
+            } else if let Some(target_file) = file {
+                match trust_local_file(Path::new(&target_file)) {
+                    Ok(entry) => {
+                        if cli.json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&entry).unwrap_or_default()
+                            );
+                        } else {
+                            println!(
+                                "{} '{}' güvenilir listeye eklendi (SHA-256: {}).",
+                                "[ALLOWLIST]".green().bold(),
+                                entry.path,
+                                entry.sha256
+                            );
+                            println!(
+                                "  Not: Dosyada 1 bayt bile değişiklik olursa SHA-256 değişir ve AurShield otomatik yeniden uyarır."
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{} {e}", "[HATA]".red().bold());
+                        process::exit(2);
+                    }
                 }
             }
         }

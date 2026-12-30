@@ -121,7 +121,10 @@ async fn scan_aur_package_cmd(package: String) -> Result<GuiScanResponse, String
         let fetched = client.fetch_package_files(&pkg).map_err(|e| e.to_string())?;
         let scanned_files: Vec<String> = fetched.files.keys().cloned().collect();
         let (_parsed, mut findings) = pkgbuild::analyze_package_files(&fetched.files);
-        findings.extend(reputation::analyze_reputation(&fetched.info));
+        findings.extend(reputation::analyze_reputation_with_pkgbuild(
+            &fetched.info,
+            fetched.files.get("PKGBUILD").map(String::as_str),
+        ));
         let installed_version = query_installed_pacman_version(&fetched.info.name)
             .or_else(|| query_installed_pacman_version(&pkg));
 
@@ -576,6 +579,7 @@ async fn run_antivirus_scan_cmd(
         let scan_mode = match mode.as_str() {
             "quick" => aurshield::analyzer::system_scan::AvScanMode::Quick,
             "apps" => aurshield::analyzer::system_scan::AvScanMode::InstalledApps,
+            "cache" => aurshield::analyzer::system_scan::AvScanMode::AurCache,
             "processes" => aurshield::analyzer::system_scan::AvScanMode::Processes,
             "full" => aurshield::analyzer::system_scan::AvScanMode::Full,
             "manual" => {

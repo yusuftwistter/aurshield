@@ -142,7 +142,77 @@ fn is_aurshield_self_binary_entry(norm_path: &str) -> bool {
     )
 }
 
+/// Skips pure media, font, sourcemap, TS declaration, localization, and license/doc assets inside
+/// archives BEFORE decompressing them, cutting scan latency and noise dramatically.
+fn is_skippable_archive_asset(norm_path: &str) -> bool {
+    let fname = Path::new(norm_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(norm_path);
+    let lower = fname.to_ascii_lowercase();
+    if lower.starts_with("license")
+        || lower.starts_with("copying")
+        || lower.starts_with("notice")
+        || lower.starts_with("authors")
+        || lower.starts_with("changelog")
+        || lower == "readme"
+        || lower.starts_with("readme.md")
+        || lower.starts_with("readme.rst")
+    {
+        return true;
+    }
+    if lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts") {
+        return true;
+    }
+    matches!(
+        Path::new(&lower).extension().and_then(|e| e.to_str()),
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "icns"
+                | "svg"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "otf"
+                | "eot"
+                | "mp3"
+                | "mp4"
+                | "mkv"
+                | "ogg"
+                | "wav"
+                | "webm"
+                | "flac"
+                | "map"
+                | "md"
+                | "markdown"
+                | "rst"
+                | "adoc"
+                | "mo"
+                | "po"
+                | "qm"
+                | "pak"
+                | "css"
+                | "scss"
+                | "less"
+                | "html"
+                | "htm"
+                | "xml"
+                | "yar"
+                | "yara"
+        )
+    )
+}
+
 fn is_scannable_archive_script(norm_path: &str) -> bool {
+    if is_skippable_archive_asset(norm_path) {
+        return false;
+    }
     let fname = Path::new(norm_path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -175,6 +245,51 @@ fn is_scannable_archive_script(norm_path: &str) -> bool {
         || lower.ends_with(".com")
 }
 
+/// Groups repetitive matches of the same rule inside a single archive so a noisy rule firing
+/// 15 times inside one package renders as a single crisp entry with match count and first evidence.
+fn summarize_archive_findings(findings: Vec<Finding>) -> Vec<Finding> {
+    use std::collections::HashMap;
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: HashMap<String, (Finding, usize)> = HashMap::new();
+
+    for f in findings {
+        // Keep exact signatures (SIG001/CLAM001) and distinct inner files for ELF rules distinct,
+        // while collapsing repeated hits of the same rule within the same inner file (or >1 hits of same script rule).
+        let key = if matches!(f.rule_id.as_str(), "SIG001" | "CLAM001") {
+            format!("exact|{}|{}", f.rule_id, f.file.as_deref().unwrap_or(""))
+        } else if f.rule_id.starts_with("AS") {
+            format!("rule|{}", f.rule_id)
+        } else {
+            format!("{}|{}", f.rule_id, f.file.as_deref().unwrap_or(""))
+        };
+        if let Some((existing, count)) = grouped.get_mut(&key) {
+            *count += 1;
+            if f.severity > existing.severity || f.points > existing.points {
+                let prev_file = existing.file.clone();
+                *existing = f;
+                if existing.file.is_none() {
+                    existing.file = prev_file;
+                }
+            }
+        } else {
+            order.push(key.clone());
+            grouped.insert(key, (f, 1));
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|k| grouped.remove(&k))
+        .map(|(mut f, count)| {
+            if count > 1 {
+                f.title_tr = format!("{} ({count} eşleşme)", f.title_tr);
+                f.title_en = format!("{} ({count} matches)", f.title_en);
+            }
+            f
+        })
+        .collect()
+}
+
 /// Scans an extracted archive member byte buffer (ELF, PE, script, EICAR, SHA-256, YARA, IOCs).
 fn inspect_archive_member_bytes(
     norm_path: &str,
@@ -182,6 +297,7 @@ fn inspect_archive_member_bytes(
     is_install_hook: bool,
     target_vec: &mut Vec<Finding>,
     exact_sig_vec: &mut Vec<Finding>,
+    archive_has_exfil: &mut bool,
 ) {
     let label = format!("/{norm_path}");
 
@@ -221,11 +337,22 @@ fn inspect_archive_member_bytes(
         return;
     }
 
+    // Skip doc/test/locale/license files from heuristic script/YARA scanning
+    let role = crate::analyzer::rules::classify_file_role(&label, is_install_hook);
+    if role == crate::analyzer::rules::FileContextRole::DocOrTest {
+        return;
+    }
+
     // 4. Text / Script / Config / Shebang member scan
     let has_shebang = buf.len() >= 2 && buf[0] == b'#' && buf[1] == b'!';
     let looks_text = !buf[..buf.len().min(512)].contains(&0);
     if (is_scannable_archive_script(norm_path) || has_shebang) && looks_text {
         if let Ok(text) = std::str::from_utf8(buf) {
+            if role != crate::analyzer::rules::FileContextRole::ThirdPartyVendor
+                && crate::analyzer::rules::content_has_exfil_or_archive_signal(text)
+            {
+                *archive_has_exfil = true;
+            }
             target_vec.extend(scan_script_content(&label, text, is_install_hook));
             let shadow = crate::analyzer::deobfuscate::deobfuscate_script(text);
             target_vec.extend(crate::analyzer::sig_db::check_text_iocs_local(
@@ -247,7 +374,7 @@ fn inspect_archive_member_bytes(
                 }
             }
         }
-    } else if buf.len() <= 512 * 1024 {
+    } else if buf.len() <= 512 * 1024 && !is_skippable_archive_asset(norm_path) {
         // Small unknown binary member: still check YARA rules
         target_vec.extend(crate::analyzer::yara_rules::scan_bytes_with_yara(&label, buf));
     }
@@ -263,6 +390,7 @@ fn scan_zip_archive(
     let mut findings = Vec::new();
     let mut scanned_entries = Vec::new();
     let mut total_bytes_scanned: u64 = 0;
+    let mut archive_has_exfil = false;
 
     let entry_limit = zip.len().min(MAX_ARCHIVE_ENTRIES);
     for idx in 0..entry_limit {
@@ -282,6 +410,9 @@ fn scan_zip_archive(
             .trim_start_matches("./")
             .trim_start_matches('/')
             .to_string();
+        if is_skippable_archive_asset(&norm_path) {
+            continue;
+        }
         let size = entry.size();
         if size == 0 || size > MAX_BINARY_SCAN_BYTES {
             continue;
@@ -308,12 +439,23 @@ fn scan_zip_archive(
             total_bytes_scanned += buf.len() as u64;
             scanned_entries.push(format!("/{norm_path}"));
             let mut exact = Vec::new();
-            inspect_archive_member_bytes(&norm_path, &buf, false, &mut findings, &mut exact);
+            inspect_archive_member_bytes(
+                &norm_path,
+                &buf,
+                false,
+                &mut findings,
+                &mut exact,
+                &mut archive_has_exfil,
+            );
             findings.extend(exact);
         }
     }
 
-    Ok((scanned_entries, findings))
+    if archive_has_exfil {
+        crate::analyzer::rules::upgrade_archive_correlated_as004(&mut findings);
+    }
+
+    Ok((scanned_entries, summarize_archive_findings(findings)))
 }
 
 fn scan_tar_archive<R: Read>(
@@ -324,6 +466,7 @@ fn scan_tar_archive<R: Read>(
     let mut self_binary_heuristic_findings = Vec::new();
     let mut scanned_entries = Vec::new();
     let mut confirmed_aurshield_self_pkg = false;
+    let mut archive_has_exfil = false;
     let mut total_bytes_scanned: u64 = 0;
     let mut entries_seen = 0usize;
 
@@ -356,6 +499,9 @@ fn scan_tar_archive<R: Read>(
             scanned_entries.push(".INSTALL".to_string());
             let mut script = String::new();
             let _ = entry.read_to_string(&mut script);
+            if crate::analyzer::rules::content_has_exfil_or_archive_signal(&script) {
+                archive_has_exfil = true;
+            }
             findings.extend(scan_script_content(".INSTALL", &script, true));
             let shadow = crate::analyzer::deobfuscate::deobfuscate_script(&script);
             findings.extend(crate::analyzer::sig_db::check_text_iocs_local(
@@ -444,6 +590,7 @@ fn scan_tar_archive<R: Read>(
             && size > 0
             && size <= MAX_BINARY_SCAN_BYTES
             && total_bytes_scanned + size <= MAX_TOTAL_ARCHIVE_SCAN_BYTES
+            && !is_skippable_archive_asset(&norm_path)
         {
             let mut magic = [0u8; 4];
             let n = entry.read(&mut magic).unwrap_or(0);
@@ -468,12 +615,14 @@ fn scan_tar_archive<R: Read>(
                         || norm_path == "usr/share/aurshield/rules/arch_linux_threats.yar";
                     let mut exact_sigs = Vec::new();
                     if is_self_bin {
+                        let mut ignored_exfil = false;
                         inspect_archive_member_bytes(
                             &norm_path,
                             &buf,
                             false,
                             &mut self_binary_heuristic_findings,
                             &mut exact_sigs,
+                            &mut ignored_exfil,
                         );
                     } else {
                         inspect_archive_member_bytes(
@@ -482,6 +631,7 @@ fn scan_tar_archive<R: Read>(
                             false,
                             &mut findings,
                             &mut exact_sigs,
+                            &mut archive_has_exfil,
                         );
                     }
                     findings.extend(exact_sigs);
@@ -494,7 +644,11 @@ fn scan_tar_archive<R: Read>(
         findings.extend(self_binary_heuristic_findings);
     }
 
-    Ok((scanned_entries, findings))
+    if archive_has_exfil {
+        crate::analyzer::rules::upgrade_archive_correlated_as004(&mut findings);
+    }
+
+    Ok((scanned_entries, summarize_archive_findings(findings)))
 }
 
 fn scan_elf_bytes(norm_path: &str, bytes: &[u8]) -> Vec<Finding> {

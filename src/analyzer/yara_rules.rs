@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BUILTIN_YARA_RULES: &str = include_str!("../../rules/arch_linux_threats.yar");
-pub const BUILTIN_RULES_VERSION: u32 = 3;
+pub const BUILTIN_RULES_VERSION: u32 = 4;
 
 #[derive(Debug, Clone)]
 pub enum YaraPatternKind {
@@ -901,9 +901,17 @@ pub fn scan_bytes_with_yara(filename: &str, data: &[u8]) -> Vec<Finding> {
 pub fn scan_bytes_with_ruleset(filename: &str, data: &[u8], rules: &[YaraRule]) -> Vec<Finding> {
     let mut findings = Vec::new();
     let is_legit_sandbox = crate::analyzer::elf_deep::is_legitimate_sandbox_binary(filename);
+    let lower_path = filename.to_ascii_lowercase();
+    let is_packaged_systemd_unit = (lower_path.contains("/usr/lib/systemd/user/")
+        || lower_path.contains("/etc/systemd/user/")
+        || lower_path.starts_with("usr/lib/systemd/user/"))
+        && (lower_path.ends_with(".service") || lower_path.ends_with(".timer"));
     let mut lower_cache: Option<Vec<u8>> = None;
     for rule in rules {
         if rule.id == "YARA005" && is_legit_sandbox {
+            continue;
+        }
+        if rule.id == "YARA002" && is_packaged_systemd_unit {
             continue;
         }
         if let Some(matched) = rule.matches_with_cache(data, &mut lower_cache) {

@@ -71,7 +71,7 @@ fn compiled_rules() -> &'static [LineRule] {
                 category: Category::CredentialTheft,
                 points: 60,
                 pattern: Regex::new(
-                    r"(?i)((~|\$HOME|\$\{HOME\}|/home/\*|homedir\(\)|Path\.home\(\)|expanduser)/?['\x22,\s/\\]*(\.ssh\b|\.gnupg\b|\.aws/credentials|\.kube/config|\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.electrum\b|\.bitcoin\b|\.solana\b|\.config/(google-chrome|chromium|BraveSoftware|mozilla/firefox|Exodus|atomic|solana))|/etc/shadow\b|\b(Login Data|key4\.db|logins\.json|cookies\.sqlite)\b|['\x22]\.ssh/(id_rsa|id_ed25519|id_ecdsa)['\x22])",
+                    r"(?i)((~|\$HOME|\$\{HOME\}|/home/\*|homedir\(\)|Path\.home\(\)|expanduser)/?['\x22,\s/\\+]*(\.ssh\b|\.gnupg\b|\.aws/credentials|\.kube/config|\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.electrum\b|\.bitcoin\b|\.solana\b|\.config/(google-chrome|chromium|BraveSoftware|mozilla/firefox|Exodus|atomic|solana))|/etc/shadow\b|\b(Login Data|key4\.db|logins\.json|cookies\.sqlite)\b|['\x22]/?\.ssh/(id_rsa|id_ed25519|id_ecdsa)['\x22])",
                 )
                 .unwrap(),
                 title_tr: "Hassas kullanıcı verilerine (SSH/tarayıcı/cüzdan) erişim",
@@ -269,6 +269,14 @@ fn long_base64_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[A-Za-z0-9+/]{120,}={0,2}").unwrap())
 }
 
+fn data_uri_base64_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)data:[a-z0-9.+-]+/[a-z0-9.+-]+(?:;[^,\s'\x22`)]*)?;base64,[A-Za-z0-9+/=_-]+")
+            .unwrap()
+    })
+}
+
 fn localhost_ip_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)https?://(127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/").unwrap())
@@ -283,9 +291,379 @@ pub enum ScriptContext {
     AuxiliaryScript,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileContextRole {
+    /// PKGBUILD, *.install, package.json, /usr/bin/*, /tmp/*, standalone scripts (1.0x)
+    HighPriority,
+    /// Application source/runtime files under /usr/lib/, /opt/, src/, lib/, resources/ (0.6x)
+    AppSource,
+    /// Third-party dependencies: node_modules/, vendor/, site-packages/ (0.4x)
+    ThirdPartyVendor,
+    /// Docs, READMEs, tests, examples, locales, type definitions, sourcemaps (0.0x)
+    DocOrTest,
+}
+
+/// Classifies a file path into a security context role so documentation, tests, locales,
+/// and vendored libraries never drown real PKGBUILD / executable threats in false positives.
+pub fn classify_file_role(filename: &str, is_install_hook: bool) -> FileContextRole {
+    let norm = filename.replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    let base = std::path::Path::new(&norm)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&norm);
+    let base_lower = base.to_ascii_lowercase();
+
+    if is_install_hook
+        || base == "PKGBUILD"
+        || base == ".INSTALL"
+        || base_lower.ends_with(".install")
+    {
+        return FileContextRole::HighPriority;
+    }
+
+    // 0.0x: Docs, licenses, tests, examples, locales, sourcemaps, TS declarations
+    let is_doc_or_test_name = base_lower.starts_with("readme")
+        || base_lower.starts_with("changelog")
+        || base_lower.starts_with("license")
+        || base_lower.starts_with("copying")
+        || base_lower.starts_with("notice")
+        || base_lower.ends_with(".md")
+        || base_lower.ends_with(".markdown")
+        || base_lower.ends_with(".rst")
+        || base_lower.ends_with(".d.ts")
+        || base_lower.ends_with(".map");
+    let padded = format!("/{lower}");
+    let is_doc_or_test_dir = [
+        "/docs/",
+        "/doc/",
+        "/man/",
+        "/test/",
+        "/tests/",
+        "/__tests__/",
+        "/spec/",
+        "/specs/",
+        "/examples/",
+        "/example/",
+        "/fixtures/",
+        "/benchmarks/",
+        "/locale/",
+        "/locales/",
+        "/i18n/",
+        "/translations/",
+    ]
+    .iter()
+    .any(|seg| padded.contains(seg));
+    if is_doc_or_test_name || is_doc_or_test_dir {
+        return FileContextRole::DocOrTest;
+    }
+
+    // 0.4x: Third-party dependency trees
+    if [
+        "/node_modules/",
+        "/vendor/",
+        "/site-packages/",
+        "/dist-packages/",
+        "/third_party/",
+        "/bower_components/",
+        "/venv/",
+        "/.venv/",
+    ]
+    .iter()
+    .any(|seg| padded.contains(seg))
+    {
+        return FileContextRole::ThirdPartyVendor;
+    }
+
+    // 1.0x: High-priority system/user executable & staging locations
+    if padded.starts_with("/tmp/")
+        || padded.starts_with("/var/tmp/")
+        || padded.starts_with("/dev/shm/")
+        || padded.contains("/.config/autostart/")
+        || padded.contains("/.config/systemd/user/")
+        || padded.contains("/.local/bin/")
+        || padded.starts_with("/usr/bin/")
+        || padded.starts_with("/usr/local/bin/")
+        || base_lower == "package.json"
+        || !norm.contains('/')
+    {
+        return FileContextRole::HighPriority;
+    }
+
+    // 0.6x: Application code / library resources inside packages or project trees
+    if [
+        "/usr/lib/",
+        "/usr/share/",
+        "/opt/",
+        "/src/",
+        "/lib/",
+        "/resources/",
+        "/dist/",
+        "/app/",
+    ]
+    .iter()
+    .any(|seg| padded.contains(seg))
+    {
+        return FileContextRole::AppSource;
+    }
+
+    FileContextRole::HighPriority
+}
+
+fn is_minified_or_locale_file(filename: &str) -> bool {
+    let lower = filename.replace('\\', "/").to_ascii_lowercase();
+    let padded = format!("/{lower}");
+    lower.ends_with(".min.js")
+        || lower.ends_with(".min.mjs")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".bundle.js")
+        || padded.contains("/locale/")
+        || padded.contains("/locales/")
+        || padded.contains("/i18n/")
+        || (padded.contains("/dist/")
+            && (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs")))
+}
+
+/// Strips single-, double-, and backtick-quoted string literal bodies from a line so passive
+/// quoted help/UI strings can be separated from live shell pipelines or execution sinks.
+fn strip_quoted_string_bodies(input: &str) -> String {
+    let mut unquoted = String::with_capacity(input.len());
+    let mut quote: Option<char> = None;
+    let mut prev_bs = false;
+    for ch in input.chars() {
+        if prev_bs {
+            prev_bs = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            prev_bs = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            quote = Some(ch);
+            continue;
+        }
+        unquoted.push(ch);
+    }
+    unquoted
+}
+
+/// Returns `true` for lines that merely print help/documentation/log text (e.g. `echo "curl ... | sh"`,
+/// `message("...")`, `console.info("...")`) without piping into a shell or redirecting to `/etc/`.
+fn is_non_exec_echo_or_doc_line(code_part: &str) -> bool {
+    let trimmed = code_part.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("//") || lower.starts_with("/*") || lower.starts_with('*') {
+        return true;
+    }
+    let starts_with_print = lower.starts_with("echo ")
+        || lower.starts_with("printf ")
+        || lower.starts_with("console.log(")
+        || lower.starts_with("console.info(")
+        || lower.starts_with("console.warn(")
+        || lower.starts_with("console.error(")
+        || lower.starts_with("print(")
+        || lower.starts_with("println!(")
+        || lower.starts_with("info(")
+        || lower.starts_with("message(")
+        || lower.starts_with("warning(")
+        || lower.starts_with("logger.")
+        || lower.starts_with("description=")
+        || lower.starts_with("description =")
+        || lower.starts_with("usage:");
+    if !starts_with_print {
+        return false;
+    }
+    let unquoted = strip_quoted_string_bodies(&lower);
+    let pipes_to_exec = unquoted.contains("| sh")
+        || unquoted.contains("| bash")
+        || unquoted.contains("| zsh")
+        || unquoted.contains("| eval")
+        || unquoted.contains("| rev")
+        || unquoted.contains("|sh")
+        || unquoted.contains("|bash")
+        || unquoted.contains("> /etc/")
+        || unquoted.contains(">>/etc/")
+        || unquoted.contains(">> /etc/");
+    !pipes_to_exec
+}
+
+/// For non-shell source/bundle files (JS/TS/JSON/Python/Meson), returns `true` when an `AS001`/`AS005`
+/// regex match appears solely inside quoted string data without any command-execution sink on the line.
+fn is_passive_string_literal_for_shell_rule(
+    filename: &str,
+    code_part: &str,
+    pattern: &Regex,
+) -> bool {
+    let lower_name = filename.to_ascii_lowercase();
+    let is_non_shell_source = lower_name.ends_with(".js")
+        || lower_name.ends_with(".mjs")
+        || lower_name.ends_with(".cjs")
+        || lower_name.ends_with(".ts")
+        || lower_name.ends_with(".tsx")
+        || lower_name.ends_with(".jsx")
+        || lower_name.ends_with(".json")
+        || lower_name.ends_with(".py")
+        || lower_name.ends_with(".meson")
+        || lower_name.ends_with("meson.build")
+        || lower_name.ends_with(".yaml")
+        || lower_name.ends_with(".yml")
+        || lower_name.ends_with(".toml");
+    if !is_non_shell_source {
+        return false;
+    }
+    let lower_line = code_part.to_ascii_lowercase();
+    // Minified single-line JS/TS bundles (>2000 chars) without execution sinks are UI/doc strings
+    let has_exec_sink = lower_line.contains("execsync")
+        || lower_line.contains("execfile")
+        || lower_line.contains("child_process")
+        || lower_line.contains("spawn(")
+        || lower_line.contains("spawnsync")
+        || lower_line.contains("exec(")
+        || lower_line.contains("system(")
+        || lower_line.contains("popen(")
+        || lower_line.contains("subprocess")
+        || lower_line.contains("run_command")
+        || lower_line.contains("eval(")
+        || lower_line.contains("sh -c")
+        || lower_line.contains("bash -c");
+    if has_exec_sink {
+        return false;
+    }
+    if code_part.len() > 2000 {
+        return true;
+    }
+    let unquoted = strip_quoted_string_bodies(code_part);
+    !pattern.is_match(&unquoted)
+}
+
+/// Returns `true` only when a long base64 payload sits in a genuine decode/execute context,
+/// excluding benign `data:<mime>;base64,...` embedded media/font URIs and `sourceMappingURL=`.
+fn is_suspicious_base64_payload(code_part: &str, is_install_hook: bool) -> bool {
+    if code_part.contains("sums")
+        || code_part.contains("validpgpkeys")
+        || code_part.contains("sourceMappingURL=")
+    {
+        return false;
+    }
+    // Strip embedded data: URIs (e.g. `data:video/webm;base64,...`, `data:image/png;base64,...`)
+    let cleaned = data_uri_base64_regex().replace_all(code_part, "");
+    if !long_base64_regex().is_match(&cleaned) {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    is_install_hook
+        || lower.contains("base64 -d")
+        || lower.contains("base64 --decode")
+        || lower.contains("base64 -w")
+        || lower.contains("openssl base64 -d")
+        || lower.contains("b64decode")
+        || lower.contains("base64_decode")
+        || lower.contains("atob(")
+        || lower.contains("buffer.from(")
+        || lower.contains("| sh")
+        || lower.contains("| bash")
+        || lower.contains("| eval")
+        || lower.contains("eval(")
+        || lower.contains("exec(")
+}
+
+/// Returns `true` when any text file inside a package/archive exhibits network exfiltration,
+/// webhook transmission, raw socket, or suspicious staging activity (used for archive-level `AS004` correlation).
+pub fn content_has_exfil_or_archive_signal(content: &str) -> bool {
+    let lower = content.to_ascii_lowercase();
+    lower.contains("curl ")
+        || lower.contains("curl\t")
+        || lower.contains("wget ")
+        || lower.contains("fetch(")
+        || lower.contains("requests.post")
+        || lower.contains("urllib.request")
+        || lower.contains("axios.post")
+        || lower.contains("http.post")
+        || lower.contains("webhook")
+        || lower.contains("api.telegram.org")
+        || lower.contains("discord.com/api/webhooks")
+        || lower.contains("discordapp.com/api/webhooks")
+        || lower.contains("webhook.site")
+        || lower.contains("pastebin.com")
+        || lower.contains("scp ")
+        || lower.contains("socket.socket")
+}
+
+/// Upgrades informational `AS004` findings inside the same package/archive to `High` when another
+/// file in the same archive/package performs network exfiltration or staging.
+pub fn upgrade_archive_correlated_as004(findings: &mut [Finding]) {
+    for f in findings.iter_mut() {
+        if f.rule_id == "AS004" && f.severity == Severity::Info {
+            f.severity = Severity::High;
+            f.points = 40;
+            f.title_tr = "Hassas kullanıcı verilerine erişim (paket içi ağ/sızdırma korelasyonu)".to_string();
+            f.title_en = "Sensitive user credential access (cross-file package exfil correlation)".to_string();
+            f.explanation_tr = "Paket/arşiv içinde hassas kullanıcı yollarına (SSH/tarayıcı/cüzdan) erişim tespit edildi ve aynı arşivdeki başka bir dosya ağ/webhook gönderimi yapıyor.".to_string();
+            f.explanation_en = "Sensitive user path access detected alongside network/exfiltration code in another file within the same package or archive.".to_string();
+        }
+    }
+}
+
+/// Returns `true` when the file pairs sensitive path access with data exfiltration, archiving,
+/// or staging (distinguishing real infostealers from legitimate SSH clients / dev tools).
+fn has_credential_exfil_or_archive_correlation(content: &str) -> bool {
+    let lower = content.to_ascii_lowercase();
+    let has_read_or_pack = lower.contains("open(")
+        || lower.contains("readfile")
+        || lower.contains("read_to_string")
+        || lower.contains("fs.read")
+        || lower.contains("cat ")
+        || lower.contains("tar ")
+        || lower.contains("zip ")
+        || lower.contains("cp ")
+        || lower.contains("shutil.")
+        || lower.contains("base64");
+    let has_exfil_or_stage = content_has_exfil_or_archive_signal(content)
+        || lower.contains("discord.com/api")
+        || lower.contains("/tmp/")
+        || lower.contains("/dev/shm/");
+    has_read_or_pack && has_exfil_or_stage
+}
+
+/// Returns `true` when a `/dev/input/...` line is only checking file existence or permissions
+/// (e.g. `[[ -r /dev/input/event0 ]]`, `test -e /dev/input/...`, `ls /dev/input/`).
+fn is_readonly_input_device_check(code_part: &str) -> bool {
+    let lower = code_part.to_ascii_lowercase();
+    if lower.contains("pynput")
+        || lower.contains("evdev.inputdevice")
+        || lower.contains("xrecordenablecontext")
+        || lower.contains("xinput test")
+        || lower.contains("eviocgrab")
+    {
+        return false;
+    }
+    lower.contains("[[ -")
+        || lower.contains("[ -")
+        || lower.contains("test -")
+        || lower.contains("os.access(")
+        || lower.contains("os.path.exists(")
+        || lower.contains("stat ")
+        || lower.contains("ls ")
+        || lower.contains("udev")
+        || lower.contains("chmod ")
+        || lower.contains("chown ")
+}
+
 /// Scans a shell script / PKGBUILD / .install file for Trojan Source Unicode tricks and malicious patterns.
 pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let role = classify_file_role(filename, is_install_hook);
+    if role == FileContextRole::DocOrTest {
+        return findings;
+    }
+
     let mut current_ctx = if is_install_hook {
         ScriptContext::InstallHook
     } else if filename == "PKGBUILD" {
@@ -295,37 +673,63 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
     };
 
     let mut brace_depth: i32 = 0;
+    let mut in_block_comment = false;
     let mut chrome_sandbox_vars: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let skip_bidi_file = is_minified_or_locale_file(filename) || role == FileContextRole::ThirdPartyVendor;
+    let cred_correlated = if role == FileContextRole::HighPriority {
+        true
+    } else {
+        has_credential_exfil_or_archive_correlation(content)
+    };
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = idx + 1;
 
-        // 1. Always check for Trojan Source / invisible bidirectional Unicode characters (even in comments)
-        if let Some(ch) = find_trojan_unicode(raw_line, line_no) {
-            findings.push(Finding {
-                rule_id: "AS014".to_string(),
-                severity: Severity::Critical,
-                category: Category::TrojanSource,
-                title_tr: "Gizli / yön değiştiren Unicode karakteri (Trojan Source)".to_string(),
-                title_en: "Hidden or bidirectional Unicode control character (Trojan Source)".to_string(),
-                explanation_tr: format!(
-                    "Satırda görünmez veya metin yönünü ters çeviren Unicode karakteri (U+{:04X}) tespit edildi. Bu teknik zararlı kodu gözle incelerken gizlemek için kullanılır.",
-                    ch as u32
-                ),
-                explanation_en: format!(
-                    "Line contains hidden or bidirectional override Unicode character (U+{:04X}), often used to disguise malicious code during manual review.",
-                    ch as u32
-                ),
-                file: Some(filename.to_string()),
-                line: Some(line_no),
-                snippet: Some(truncate_snippet(raw_line)),
-                points: 55,
-            });
+        // 1. Check for Trojan Source / invisible bidirectional Unicode characters
+        //    Skip minified bundles / locale tables / >2000-char minified lines.
+        if !skip_bidi_file && raw_line.len() <= 2000 {
+            if let Some(ch) = find_trojan_unicode(raw_line, line_no) {
+                findings.push(Finding {
+                    rule_id: "AS014".to_string(),
+                    severity: Severity::Critical,
+                    category: Category::TrojanSource,
+                    title_tr: "Gizli / yön değiştiren Unicode karakteri (Trojan Source)".to_string(),
+                    title_en: "Hidden or bidirectional Unicode control character (Trojan Source)".to_string(),
+                    explanation_tr: format!(
+                        "Satırda görünmez veya metin yönünü ters çeviren Unicode karakteri (U+{:04X}) tespit edildi. Bu teknik zararlı kodu gözle incelerken gizlemek için kullanılır.",
+                        ch as u32
+                    ),
+                    explanation_en: format!(
+                        "Line contains hidden or bidirectional override Unicode character (U+{:04X}), often used to disguise malicious code during manual review.",
+                        ch as u32
+                    ),
+                    file: Some(filename.to_string()),
+                    line: Some(line_no),
+                    snippet: Some(truncate_snippet(raw_line)),
+                    points: 55,
+                });
+            }
         }
 
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Track C / JS / CSS block comments `/* ... */`
+        if in_block_comment {
+            if trimmed.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with("* ") {
             continue;
         }
 
@@ -350,47 +754,86 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
             if rule.only_in_install_or_package && !in_restricted_ctx {
                 continue;
             }
-            if rule.pattern.is_match(code_part) {
-                // Allow localhost raw IPs for AS006
-                if rule.id == "AS006" && localhost_ip_regex().is_match(code_part) {
-                    continue;
-                }
-                // Exempt legitimate Chromium/Electron `chrome-sandbox` SUID chmod (4755 / u+s)
-                if rule.id == "AS009"
-                    && is_safe_chrome_sandbox_chmod(code_part, &chrome_sandbox_vars)
-                {
-                    continue;
-                }
+            // In third-party dependencies (`node_modules/`, `vendor/`), only run high-signal malware rules
+            if role == FileContextRole::ThirdPartyVendor
+                && !matches!(rule.id, "AS002" | "AS003" | "AS013" | "AS015" | "AS018")
+            {
+                continue;
+            }
+            if !rule.pattern.is_match(code_part) {
+                continue;
+            }
+            // Ignore non-executable echo/help/doc lines & passive string literals in JS/TS/Meson for AS001 & AS005
+            if matches!(rule.id, "AS001" | "AS005")
+                && (is_non_exec_echo_or_doc_line(code_part)
+                    || is_passive_string_literal_for_shell_rule(filename, code_part, &rule.pattern))
+            {
+                continue;
+            }
+            // Allow localhost raw IPs for AS006
+            if rule.id == "AS006" && localhost_ip_regex().is_match(code_part) {
+                continue;
+            }
+            // Exempt legitimate Chromium/Electron `chrome-sandbox` SUID chmod (4755 / u+s)
+            if rule.id == "AS009" && is_safe_chrome_sandbox_chmod(code_part, &chrome_sandbox_vars) {
+                continue;
+            }
+            // Exempt read-only `/dev/input` permission/existence checks for AS019
+            if rule.id == "AS019" && is_readonly_input_device_check(code_part) {
+                continue;
+            }
+            // AS004 context correlation: inside application code (`src/`, `/usr/lib/`, `/opt/`),
+            // bare path references like `~/.ssh` without exfil/archiving correlation are downgraded to INFO.
+            if rule.id == "AS004" && !cred_correlated {
                 findings.push(Finding {
                     rule_id: rule.id.to_string(),
-                    severity: rule.severity,
+                    severity: Severity::Info,
                     category: rule.category,
-                    title_tr: rule.title_tr.to_string(),
-                    title_en: rule.title_en.to_string(),
-                    explanation_tr: rule.explanation_tr.to_string(),
-                    explanation_en: rule.explanation_en.to_string(),
+                    title_tr: "Hassas dizin yolu referansı (ağ/sızdırma korelasyonu yok)".to_string(),
+                    title_en: "Sensitive path reference without exfiltration correlation".to_string(),
+                    explanation_tr: "Uygulama kaynak kodunda SSH/tarayıcı/cüzdan dizin yolu geçiyor ancak aynı dosyada veri sızdırma veya arşivleme davranışı görülmedi (bilgilendirme).".to_string(),
+                    explanation_en: "Application source references a sensitive user path without paired network exfiltration or archiving behavior (informational).".to_string(),
                     file: Some(filename.to_string()),
                     line: Some(line_no),
                     snippet: Some(truncate_snippet(code_part)),
-                    points: rule.points,
+                    points: 0,
                 });
+                continue;
             }
+
+            let (sev, pts) = if rule.id == "AS004" && role == FileContextRole::AppSource {
+                (Severity::High, 40)
+            } else {
+                (rule.severity, rule.points)
+            };
+            findings.push(Finding {
+                rule_id: rule.id.to_string(),
+                severity: sev,
+                category: rule.category,
+                title_tr: rule.title_tr.to_string(),
+                title_en: rule.title_en.to_string(),
+                explanation_tr: rule.explanation_tr.to_string(),
+                explanation_en: rule.explanation_en.to_string(),
+                file: Some(filename.to_string()),
+                line: Some(line_no),
+                snippet: Some(truncate_snippet(code_part)),
+                points: pts,
+            });
         }
 
-        // Long embedded base64 blob heuristic (ignore sha256/sha512/b2sum/pgp key lines)
-        if !code_part.contains("sums")
-            && !code_part.contains("validpgpkeys")
-            && long_base64_regex().is_match(code_part)
-            && (code_part.contains("base64") || code_part.contains("eval") || is_install_hook)
+        // Long embedded base64 payload heuristic (excludes data:*;base64, URIs, sourcemaps, and checksums;
+        // requires actual decode/execute context or install hook)
+        if role != FileContextRole::ThirdPartyVendor
+            && is_suspicious_base64_payload(code_part, is_install_hook)
         {
             findings.push(Finding {
                 rule_id: "AS011".to_string(),
                 severity: Severity::High,
                 category: Category::Obfuscation,
-                title_tr: "Uzun gömülü Base64 veri bloğu tespit edildi".to_string(),
-                title_en: "Long embedded Base64 payload detected".to_string(),
-                explanation_tr: "Betik içine gömülmüş uzun bir Base64 dizisi bulundu. Genellikle gizlenmiş ikili veya ikincil komutları saklamak için kullanılır.".to_string(),
-                explanation_en: "Contains a long embedded Base64 blob often used to conceal secondary scripts or binaries.".to_string(),
+                title_tr: "Uzun gömülü Base64 veri bloğu (çözme/çalıştırma zinciri) tespit edildi".to_string(),
+                title_en: "Long embedded Base64 payload in decode/execute chain".to_string(),
+                explanation_tr: "Betik içine gömülmüş uzun bir Base64 dizisi çözme veya çalıştırma komutuyla birlikte bulundu. Gizlenmiş ikincil komutları saklamak için kullanılır.".to_string(),
+                explanation_en: "Contains a long embedded Base64 blob paired with decoding or execution, often used to conceal secondary payloads.".to_string(),
                 file: Some(filename.to_string()),
                 line: Some(line_no),
                 snippet: Some(truncate_snippet(code_part)),
@@ -401,10 +844,10 @@ pub fn scan_script_content(filename: &str, content: &str, is_install_hook: bool)
 
     // 2. Deobfuscation shadow pass: resolve simple shell obfuscation tricks and re-scan
     let normalized = deobfuscate_script(content);
-    scan_deobfuscated_content(filename, content, &normalized, is_install_hook, &mut findings);
+    scan_deobfuscated_content(filename, content, &normalized, is_install_hook, role, cred_correlated, &mut findings);
 
     // 3. Multi-line behavioral correlation across raw + deobfuscated script lines
-    scan_multiline_behaviors(filename, &normalized, &mut findings);
+    scan_multiline_behaviors(filename, &normalized, role, &mut findings);
 
     findings
 }
@@ -417,28 +860,64 @@ fn multiline_tmp_download_re() -> &'static Regex {
     })
 }
 
+fn py_chained_exec_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(exec|eval)\s*\(\s*(compile\s*\(\s*)?(base64\.b64decode|zlib\.decompress|marshal\.loads|urllib\.request\.urlopen|requests\.get)\b")
+            .unwrap()
+    })
+}
+
 fn multiline_py_exec_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\b(exec|eval)\s*\(").unwrap())
 }
 
-fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec<Finding>) {
+fn scan_multiline_behaviors(
+    filename: &str,
+    normalized: &str,
+    role: FileContextRole,
+    findings: &mut Vec<Finding>,
+) {
     // Strip pure comment lines so documentation/comments never trigger multi-line behavioral rules
-    let active_text: String = normalized
+    let active_lines: Vec<(&str, usize)> = normalized
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("//"))
-        .map(strip_inline_comment)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if active_text.is_empty() {
+        .enumerate()
+        .filter_map(|(idx, raw)| {
+            let t = raw.trim();
+            if t.is_empty()
+                || t.starts_with('#')
+                || t.starts_with("//")
+                || t.starts_with("/*")
+                || t.starts_with("* ")
+            {
+                None
+            } else {
+                let code = strip_inline_comment(t);
+                if code.is_empty() {
+                    None
+                } else {
+                    Some((code, idx + 1))
+                }
+            }
+        })
+        .collect();
+    if active_lines.is_empty() {
         return;
     }
+    let active_text: String = active_lines
+        .iter()
+        .map(|(l, _)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
     let lower = active_text.to_ascii_lowercase();
     let has_rule = |id: &str, list: &[Finding]| list.iter().any(|f| f.rule_id == id);
 
     // AS017: Two-step download into /tmp|/var/tmp|/dev/shm followed by chmod +x / execution
-    if !has_rule("AS001", findings) && !has_rule("AS017", findings) {
+    if role != FileContextRole::ThirdPartyVendor
+        && !has_rule("AS001", findings)
+        && !has_rule("AS017", findings)
+    {
         if let Some(cap) = multiline_tmp_download_re().captures(&active_text) {
             let dropped = cap
                 .get(3)
@@ -454,12 +933,18 @@ fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec
                     || active_text.contains(&format!("python3 {dropped}"))
                     || active_text.lines().any(|l| {
                         let t = l.trim();
-                        t == dropped || t.starts_with(&format!("{dropped} ")) || t.starts_with(&format!("nohup {dropped}"))
+                        t == dropped
+                            || t.starts_with(&format!("{dropped} "))
+                            || t.starts_with(&format!("nohup {dropped}"))
                     })))
                 || (lower.contains("chmod +x /tmp/")
                     || lower.contains("chmod +x /dev/shm/")
                     || lower.contains("chmod +x /var/tmp/"));
             if executes_drop {
+                let hit_line = active_lines
+                    .iter()
+                    .find(|(l, _)| multiline_tmp_download_re().is_match(l))
+                    .map(|(_, ln)| *ln);
                 findings.push(Finding {
                     rule_id: "AS017".to_string(),
                     severity: Severity::Critical,
@@ -473,7 +958,7 @@ fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec
                     explanation_en: "Script downloads a file into /tmp, /var/tmp, or /dev/shm and then makes it executable or runs it — a classic two-stage Linux dropper pattern."
                         .to_string(),
                     file: Some(filename.to_string()),
-                    line: None,
+                    line: hit_line,
                     snippet: Some(truncate_snippet(cap.get(0).map(|m| m.as_str()).unwrap_or(dropped))),
                     points: 55,
                 });
@@ -481,34 +966,58 @@ fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec
         }
     }
 
-    // AS018 (multi-line): Python reverse shell, Python obfuscated/remote exec, or Node.js obfuscated child_process RCE
+    // AS018 (multi-line): Python reverse shell, tightly coupled/chained Python obfuscated exec,
+    // or Node.js obfuscated child_process RCE (requires tight 6-line locality so large Python apps
+    // with unrelated `base64` and `exec` imports never false-positive).
     if !has_rule("AS018", findings) {
         let py_revshell = lower.contains("socket.socket")
             && (lower.contains("os.dup2")
                 || (lower.contains("subprocess.")
                     && (lower.contains("/bin/sh") || lower.contains("/bin/bash"))));
-        let py_obf_exec = multiline_py_exec_re().is_match(&active_text)
-            && ((lower.contains("b64decode")
-                && (lower.contains("zlib.decompress")
-                    || lower.contains("marshal.loads")
-                    || lower.contains("compile(")))
-                || ((lower.contains("urllib.request") || lower.contains("requests.get"))
-                    && (lower.contains("exec(") || lower.contains("eval("))));
+
+        // Direct chained call or tight 6-line locality window
+        let mut py_obf_exec_hit: Option<(usize, String)> = None;
+        for (idx, (line_str, line_no)) in active_lines.iter().enumerate() {
+            if py_chained_exec_re().is_match(line_str) {
+                py_obf_exec_hit = Some((*line_no, truncate_snippet(line_str)));
+                break;
+            }
+            if multiline_py_exec_re().is_match(line_str) {
+                let win_start = idx.saturating_sub(5);
+                let win_end = (idx + 2).min(active_lines.len());
+                let window: String = active_lines[win_start..win_end]
+                    .iter()
+                    .map(|(l, _)| l.to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let coupled_obf = window.contains("b64decode")
+                    && (window.contains("zlib.decompress")
+                        || window.contains("marshal.loads")
+                        || window.contains("compile("));
+                let coupled_remote = (window.contains("urllib.request")
+                    || window.contains("requests.get"))
+                    && (window.contains(".read()") || window.contains(".text"));
+                if coupled_obf || coupled_remote {
+                    py_obf_exec_hit = Some((*line_no, truncate_snippet(line_str)));
+                    break;
+                }
+            }
+        }
+
         let node_obf_rce = lower.contains("child_process")
             && (lower.contains("execsync(") || lower.contains("exec(") || lower.contains("spawn("))
-            && (lower.contains("from('")
-                || lower.contains("from(\"")
-                || lower.contains("atob(")
-                || lower.contains("eval("))
-            && (lower.contains("base64") || lower.contains("eval(") || lower.contains("atob("));
+            && (lower.contains("buffer.from('")
+                || lower.contains("buffer.from(\"")
+                || lower.contains("atob("))
+            && lower.contains("base64");
 
-        if py_revshell || py_obf_exec || node_obf_rce {
-            let detail = if py_revshell {
-                "Python socket + shell reverse shell"
-            } else if py_obf_exec {
-                "Python obfuscated/remote exec loader"
+        if py_revshell || py_obf_exec_hit.is_some() || node_obf_rce {
+            let (detail, hit_line, snip) = if py_revshell {
+                ("Python socket + shell reverse shell", None, "socket.socket + /bin/sh".to_string())
+            } else if let Some((ln, sn)) = py_obf_exec_hit {
+                ("Python obfuscated/remote exec loader", Some(ln), sn)
             } else {
-                "Node.js obfuscated child_process execution"
+                ("Node.js obfuscated child_process execution", None, "child_process + base64".to_string())
             };
             findings.push(Finding {
                 rule_id: "AS018".to_string(),
@@ -525,8 +1034,8 @@ fn scan_multiline_behaviors(filename: &str, normalized: &str, findings: &mut Vec
                 explanation_en: "File contains a multi-line reverse shell, remote/decoded Python exec loader, or obfuscated Node.js child_process execution chain."
                     .to_string(),
                 file: Some(filename.to_string()),
-                line: None,
-                snippet: Some(detail.to_string()),
+                line: hit_line,
+                snippet: Some(snip),
                 points: 60,
             });
         }
@@ -610,6 +1119,8 @@ fn scan_deobfuscated_content(
     content: &str,
     normalized: &str,
     is_install_hook: bool,
+    role: FileContextRole,
+    cred_correlated: bool,
     findings: &mut Vec<Finding>,
 ) {
     if normalized == content {
@@ -629,13 +1140,29 @@ fn scan_deobfuscated_content(
         ScriptContext::AuxiliaryScript
     };
     let mut brace_depth: i32 = 0;
+    let mut in_block_comment = false;
     let mut chrome_sandbox_vars: std::collections::HashSet<String> =
         std::collections::HashSet::new();
 
     for (idx, raw_line) in normalized.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_block_comment {
+            if trimmed.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with("* ") {
             continue;
         }
 
@@ -657,13 +1184,30 @@ fn scan_deobfuscated_content(
             if rule.only_in_install_or_package && !in_restricted_ctx {
                 continue;
             }
+            if role == FileContextRole::ThirdPartyVendor
+                && !matches!(rule.id, "AS002" | "AS003" | "AS013" | "AS015" | "AS018")
+            {
+                continue;
+            }
             if !rule.pattern.is_match(code_part) {
+                continue;
+            }
+            if matches!(rule.id, "AS001" | "AS005")
+                && (is_non_exec_echo_or_doc_line(code_part)
+                    || is_passive_string_literal_for_shell_rule(filename, code_part, &rule.pattern))
+            {
                 continue;
             }
             if rule.id == "AS006" && localhost_ip_regex().is_match(code_part) {
                 continue;
             }
             if rule.id == "AS009" && is_safe_chrome_sandbox_chmod(code_part, &chrome_sandbox_vars) {
+                continue;
+            }
+            if rule.id == "AS019" && is_readonly_input_device_check(code_part) {
+                continue;
+            }
+            if rule.id == "AS004" && !cred_correlated {
                 continue;
             }
             let key = (rule.id.to_string(), line_no);
@@ -715,14 +1259,54 @@ fn is_rtl_script_char(ch: char) -> bool {
 }
 
 /// Detects true Trojan Source (CVE-2021-42574) bidirectional control characters and suspicious
-/// zero-width obfuscation while permitting legitimate UTF-8 BOM at file start and emoji ZWJ sequences.
+/// zero-width obfuscation while permitting legitimate UTF-8 BOM at file start, emoji ZWJ sequences,
+/// and balanced Bidi isolate/embedding pairs inside genuine Arabic/Hebrew RTL text.
 fn find_trojan_unicode(line: &str, line_no: usize) -> Option<char> {
     let chars: Vec<char> = line.chars().collect();
+    let has_rtl_text = chars.iter().any(|&ch| is_rtl_script_char(ch));
+
+    // Track Bidi embedding & isolate balance on the line (unbalanced controls are classic CVE-2021-42574)
+    let mut embed_depth: i32 = 0;
+    let mut iso_depth: i32 = 0;
+    let mut first_bidi: Option<char> = None;
+
     for (idx, &c) in chars.iter().enumerate() {
         let cp = c as u32;
         match cp {
-            // True Trojan Source BiDi embeddings, overrides, and isolates — ALWAYS critical
-            0x202A..=0x202E | 0x2066..=0x2069 => return Some(c),
+            // RLO / LRO overrides are almost never needed legitimately in source code — always flag
+            0x202D | 0x202E => return Some(c),
+            // Bidi embeddings (LRE/RLE) & POP (PDF)
+            0x202A | 0x202B => {
+                if !has_rtl_text {
+                    return Some(c);
+                }
+                embed_depth += 1;
+                if first_bidi.is_none() {
+                    first_bidi = Some(c);
+                }
+            }
+            0x202C => {
+                if !has_rtl_text || embed_depth <= 0 {
+                    return Some(c);
+                }
+                embed_depth -= 1;
+            }
+            // Bidi isolates (LRI/RLI/FSI) & PDI
+            0x2066..=0x2068 => {
+                if !has_rtl_text {
+                    return Some(c);
+                }
+                iso_depth += 1;
+                if first_bidi.is_none() {
+                    first_bidi = Some(c);
+                }
+            }
+            0x2069 => {
+                if !has_rtl_text || iso_depth <= 0 {
+                    return Some(c);
+                }
+                iso_depth -= 1;
+            }
             // UTF-8 BOM is valid strictly at byte/char 0 of line 1; flag mid-file U+FEFF
             0xFEFF => {
                 if line_no > 1 || idx > 0 {
@@ -755,10 +1339,17 @@ fn find_trojan_unicode(line: &str, line_no: usize) -> Option<char> {
                     return Some(c);
                 }
             }
-            // Zero-width space in code is suspicious
-            0x200B => return Some(c),
+            // Zero-width space in code is suspicious (allow inside pure RTL/localized strings only if needed)
+            0x200B => {
+                if !has_rtl_text {
+                    return Some(c);
+                }
+            }
             _ => {}
         }
+    }
+    if embed_depth != 0 || iso_depth != 0 {
+        return first_bidi;
     }
     None
 }

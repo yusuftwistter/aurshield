@@ -1,13 +1,15 @@
 use crate::analyzer::archive::{analyze_package_archive_for_sweep, is_supported_archive_name};
 use crate::analyzer::quarantine::{append_history, ScanHistoryEntry};
-use crate::analyzer::reputation::analyze_reputation;
+use crate::analyzer::reputation::analyze_reputation_with_pkgbuild;
 use crate::analyzer::rules::{scan_script_content, truncate_snippet};
+use crate::analyzer::scan_cache::ScanCache;
 use crate::analyzer::yara_rules::scan_bytes_with_yara;
 use crate::aur::client::AurClient;
 use crate::model::{Category, Finding, Severity, Verdict};
 use crate::settings::AppSettings;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
@@ -30,6 +32,7 @@ const MAX_WALK_DEPTH: usize = 8;
 pub enum AvScanMode {
     Quick,
     InstalledApps,
+    AurCache,
     Processes,
     ManualPath(String),
     Full,
@@ -40,6 +43,7 @@ impl AvScanMode {
         match self {
             AvScanMode::Quick => "quick".to_string(),
             AvScanMode::InstalledApps => "installed_apps".to_string(),
+            AvScanMode::AurCache => "aur_cache".to_string(),
             AvScanMode::Processes => "processes".to_string(),
             AvScanMode::ManualPath(_) => "manual_path".to_string(),
             AvScanMode::Full => "full".to_string(),
@@ -49,7 +53,7 @@ impl AvScanMode {
     pub fn default_file_limit(&self) -> usize {
         match self {
             AvScanMode::Quick => MAX_FILES_QUICK,
-            AvScanMode::InstalledApps => MAX_FILES_APPS,
+            AvScanMode::InstalledApps | AvScanMode::AurCache => MAX_FILES_APPS,
             AvScanMode::Processes => 0,
             AvScanMode::ManualPath(_) | AvScanMode::Full => MAX_FILES_DEEP,
         }
@@ -101,7 +105,13 @@ pub struct SystemScanReport {
 /// scanning pipeline as `av path`/quick scans, plus fast resident `clamdscan` when clamd is running.
 pub fn scan_file_for_watch(path: &Path, settings: &AppSettings) -> Vec<Finding> {
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut state = ScanState::new(settings.clone(), usize::MAX, cancel, |_| {});
+    let mut state = ScanState::new(
+        settings.clone(),
+        "single_file".to_string(),
+        usize::MAX,
+        cancel,
+        |_| {},
+    );
     scan_single_file(&mut state, path);
     if settings.clamav_enabled && path.is_file() && !state.is_excluded(path) {
         state
@@ -115,6 +125,7 @@ pub fn scan_file_for_watch(path: &Path, settings: &AppSettings) -> Vec<Finding> 
 
 struct ScanState<'a> {
     settings: AppSettings,
+    scan_mode_key: String,
     files_scanned: usize,
     apps_checked: usize,
     max_files: usize,
@@ -123,6 +134,7 @@ struct ScanState<'a> {
     findings: Vec<Finding>,
     locations: Vec<String>,
     foreign_pkgs_cache: Option<std::collections::HashSet<String>>,
+    scan_cache: ScanCache,
     cancel_flag: Arc<AtomicBool>,
     start: Instant,
     last_emit: Instant,
@@ -137,6 +149,7 @@ struct ScanState<'a> {
 impl<'a> ScanState<'a> {
     fn new<F>(
         settings: AppSettings,
+        scan_mode_key: String,
         max_files: usize,
         cancel_flag: Arc<AtomicBool>,
         on_progress: F,
@@ -145,8 +158,10 @@ impl<'a> ScanState<'a> {
         F: FnMut(ScanProgress) + 'a,
     {
         let now = Instant::now();
+        let scan_cache = ScanCache::load(settings.yara_enabled);
         Self {
             settings,
+            scan_mode_key,
             files_scanned: 0,
             apps_checked: 0,
             max_files,
@@ -155,6 +170,7 @@ impl<'a> ScanState<'a> {
             findings: Vec::new(),
             locations: Vec::new(),
             foreign_pkgs_cache: None,
+            scan_cache,
             cancel_flag,
             start: now,
             last_emit: now
@@ -426,7 +442,13 @@ where
 {
     let start = Instant::now();
     let started_at = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-    let mut state = ScanState::new(settings.clone(), max_files, cancel_flag, on_progress);
+    let mut state = ScanState::new(
+        settings.clone(),
+        mode.label(),
+        max_files,
+        cancel_flag,
+        on_progress,
+    );
 
     let target_summary = match &mode {
         AvScanMode::Quick => {
@@ -442,7 +464,12 @@ where
         AvScanMode::InstalledApps => {
             state.set_stage(0, 99, "");
             scan_installed_apps(&mut state);
-            "Kurulu Uygulamalar (AUR + 3. Parti Depolar + Mağazalar + AppImage)".to_string()
+            "Kurulu Uygulamalar (AUR + 3. Parti Depolar + Aktif İkililer + AppImage)".to_string()
+        }
+        AvScanMode::AurCache => {
+            state.set_stage(0, 99, "");
+            scan_aur_cache_dirs(&mut state);
+            "AUR / Mağaza Önbellek Taraması (~/.cache/paru, yay, pamac)".to_string()
         }
         AvScanMode::Processes => {
             state.set_stage(0, 99, "");
@@ -506,6 +533,9 @@ where
                 .to_string()
         }
     };
+
+    state.scan_cache.save_if_dirty();
+    deduplicate_system_findings(&mut state.findings);
 
     let cancelled = state.is_cancelled();
     state.progress_pct = 100;
@@ -794,25 +824,238 @@ fn scan_quick_locations(state: &mut ScanState) {
     }
 }
 
+/// Collapses identical findings across multiple archives (e.g. the same `libflutter_linux_gtk.so`
+/// inside 18 cached archives) into a single finding with `(+17 arşivde daha eşleşti)`.
+fn deduplicate_system_findings(findings: &mut Vec<Finding>) {
+    let mut order: Vec<String> = Vec::new();
+    let mut grouped: HashMap<String, (Finding, usize)> = HashMap::new();
+
+    for f in findings.drain(..) {
+        let file_str = f.file.as_deref().unwrap_or("");
+        let key = if let Some((_archive, inner)) = file_str.split_once(" :: ") {
+            format!(
+                "arch|{}|{}|{}|{}",
+                f.rule_id,
+                inner,
+                f.line.unwrap_or(0),
+                f.snippet.as_deref().unwrap_or("")
+            )
+        } else {
+            format!(
+                "file|{}|{}|{}",
+                f.rule_id,
+                file_str,
+                f.line.unwrap_or(0)
+            )
+        };
+        if let Some((existing, count)) = grouped.get_mut(&key) {
+            *count += 1;
+            if f.severity > existing.severity || f.points > existing.points {
+                *existing = f;
+            }
+        } else {
+            order.push(key.clone());
+            grouped.insert(key, (f, 1));
+        }
+    }
+
+    for k in order {
+        if let Some((mut f, count)) = grouped.remove(&k) {
+            if count > 1 {
+                let extra = count - 1;
+                let is_archive = f.file.as_deref().is_some_and(|s| s.contains(" :: "));
+                if is_archive {
+                    f.title_tr = format!("{} (+{extra} arşivde daha eşleşti)", f.title_tr);
+                    f.title_en = format!("{} (+{extra} more archives)", f.title_en);
+                } else {
+                    f.title_tr = format!("{} ({count} eşleşme)", f.title_tr);
+                    f.title_en = format!("{} ({count} matches)", f.title_en);
+                }
+            }
+            findings.push(f);
+        }
+    }
+}
+
+fn find_local_pkgbuild_for_aur_pkg(pkg_name: &str, cache_dirs: &[PathBuf]) -> Option<String> {
+    for base in cache_dirs {
+        let cand = base.join(pkg_name).join("PKGBUILD");
+        if cand.is_file() {
+            if let Ok(content) = fs::read_to_string(&cand) {
+                return Some(content);
+            }
+        }
+    }
+    None
+}
+
+fn scan_aur_cache_dirs(state: &mut ScanState) {
+    let cache_dirs: Vec<PathBuf> = crate::integration::stores::all_store_cache_dirs()
+        .into_iter()
+        .filter(|d| d != Path::new("/var/cache/pacman/pkg") && d.is_dir())
+        .collect();
+    let total = cache_dirs.len().max(1);
+    for (idx, dir) in cache_dirs.into_iter().enumerate() {
+        if state.is_cancelled() || state.hit_file_limit() {
+            return;
+        }
+        let pct = 5 + ((idx * 90) / total) as u8;
+        let dir_str = dir.display().to_string();
+        state.set_phase("1/1 AUR / Mağaza Önbellek Taraması", pct, &dir_str);
+        state.locations.push(dir_str);
+        walk_and_scan_with_limit(state, &dir, 0, 3);
+    }
+}
+
+/// Returns `true` when an installed AUR package file (`pacman -Ql`) is a security-relevant
+/// executable, library, script, systemd unit, desktop entry, or privileged config path
+/// (skipping docs, manpages, icons, locales, headers, fonts, and static web assets).
+pub fn is_high_value_installed_pkg_file(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("/usr/share/doc/")
+        || lower.starts_with("/usr/share/man/")
+        || lower.starts_with("/usr/share/icons/")
+        || lower.starts_with("/usr/share/locale/")
+        || lower.starts_with("/usr/share/licenses/")
+        || lower.starts_with("/usr/share/info/")
+        || lower.starts_with("/usr/include/")
+    {
+        return false;
+    }
+    if matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some(
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "icns" | "woff" | "woff2"
+                | "ttf" | "otf" | "mp3" | "mp4" | "ogg" | "wav" | "webm" | "md" | "rst" | "map"
+                | "css" | "scss" | "html" | "htm" | "mo" | "po" | "qm" | "pak" | "h" | "hpp"
+        )
+    ) || lower.ends_with(".d.ts")
+    {
+        return false;
+    }
+
+    // Always inspect high-priority system/security paths
+    if s.starts_with("/usr/bin/")
+        || s.starts_with("/usr/local/bin/")
+        || s.starts_with("/usr/libexec/")
+        || s.starts_with("/etc/systemd/")
+        || s.starts_with("/usr/lib/systemd/")
+        || s.starts_with("/etc/cron")
+        || s.starts_with("/etc/sudoers")
+        || s.starts_with("/etc/profile")
+        || s.starts_with("/etc/xdg/autostart/")
+        || s == "/etc/ld.so.preload"
+        || s.starts_with("/usr/share/applications/")
+    {
+        return true;
+    }
+
+    // Under /opt/ or /usr/lib/: inspect scripts, shared objects, desktop/service files, AppImages,
+    // or files with the Unix executable bit set.
+    if s.starts_with("/opt/") || s.starts_with("/usr/lib/") || s.starts_with("/usr/lib32/") {
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if fname.contains(".so")
+            || fname.ends_with(".sh")
+            || fname.ends_with(".py")
+            || fname.ends_with(".js")
+            || fname.ends_with(".mjs")
+            || fname.ends_with(".cjs")
+            || fname.ends_with(".desktop")
+            || fname.ends_with(".service")
+            || fname.ends_with(".timer")
+            || fname.ends_with(".appimage")
+        {
+            return true;
+        }
+        #[cfg(unix)]
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Parses `pacman -Qkk` output lines indicating mtree integrity mismatches (MD5/SHA256/Size/Mode)
+/// and returns `(package_name, file_path)` pairs.
+pub fn parse_pacman_qkk_modified_files(output: &str) -> Vec<(String, String)> {
+    let mut modified = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("warning:")
+            .or_else(|| trimmed.strip_prefix("uyarı:"))
+            .unwrap_or(trimmed)
+            .trim();
+        let Some((pkg, after_pkg)) = rest.split_once(':') else {
+            continue;
+        };
+        let pkg = pkg.trim();
+        let after_pkg = after_pkg.trim();
+        if pkg.is_empty() || !after_pkg.starts_with('/') {
+            continue;
+        }
+        let lower = after_pkg.to_ascii_lowercase();
+        if !(lower.contains("mismatch")
+            || lower.contains("uyuşmuyor")
+            || lower.contains("md5")
+            || lower.contains("sha256")
+            || lower.contains("size"))
+        {
+            continue;
+        }
+        let path_part = after_pkg
+            .split(" (")
+            .next()
+            .unwrap_or(after_pkg)
+            .trim();
+        if path_part.starts_with('/') && !path_part.is_empty() {
+            modified.push((pkg.to_string(), path_part.to_string()));
+        }
+    }
+    modified
+}
+
 fn scan_installed_apps(state: &mut ScanState) {
     if state.is_cancelled() {
         return;
     }
-    // 1. Installed foreign/AUR packages on Arch/distro via `pacman -Qm`
-    state.set_phase("1/3 Kurulu AUR Paketleri (pacman -Qm)", 15, "pacman -Qm");
+    let aur_cache_dirs: Vec<PathBuf> = crate::integration::stores::all_store_cache_dirs()
+        .into_iter()
+        .filter(|d| d != Path::new("/var/cache/pacman/pkg") && d.is_dir())
+        .collect();
+
+    // 1. Installed foreign/AUR packages on Arch/distro via `pacman -Qm` (name + active version)
+    state.set_phase("1/4 Kurulu AUR Paketleri (pacman -Qm)", 10, "pacman -Qm");
+    let mut installed_aur_versions: HashMap<String, String> = HashMap::new();
+    let mut foreign_pkgs: Vec<String> = Vec::new();
     if let Ok(output) = Command::new("pacman").arg("-Qm").output() {
         if output.status.success() {
             state
                 .locations
                 .push("pacman -Qm (Kurulu AUR Paketleri)".to_string());
-            let foreign_pkgs: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| line.split_whitespace().next())
-                .map(String::from)
-                .collect();
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                if let Some(name) = parts.next() {
+                    let ver = parts.next().unwrap_or("").to_string();
+                    installed_aur_versions.insert(name.to_string(), ver);
+                    foreign_pkgs.push(name.to_string());
+                }
+            }
 
             state.apps_checked += foreign_pkgs.len();
-            state.emit_progress(&format!("{} AUR paketi denetleniyor...", foreign_pkgs.len()), true);
+            state.emit_progress(
+                &format!("{} AUR paketi denetleniyor...", foreign_pkgs.len()),
+                true,
+            );
 
             if let Ok(client) = AurClient::new() {
                 for chunk in foreign_pkgs.chunks(50) {
@@ -820,7 +1063,10 @@ fn scan_installed_apps(state: &mut ScanState) {
                         return;
                     }
                     state.emit_progress(
-                        &format!("AUR itibar sorgusu: {}", chunk.first().map(String::as_str).unwrap_or("...")),
+                        &format!(
+                            "AUR itibar sorgusu: {}",
+                            chunk.first().map(String::as_str).unwrap_or("...")
+                        ),
                         false,
                     );
                     if let Ok(infos) = client.fetch_multi_info(chunk) {
@@ -833,7 +1079,10 @@ fn scan_installed_apps(state: &mut ScanState) {
                             {
                                 continue;
                             }
-                            let rep_findings = analyze_reputation(&info);
+                            let local_pb =
+                                find_local_pkgbuild_for_aur_pkg(&info.name, &aur_cache_dirs);
+                            let rep_findings =
+                                analyze_reputation_with_pkgbuild(&info, local_pb.as_deref());
                             for mut f in rep_findings {
                                 if f.severity >= Severity::Medium || f.rule_id == "AS304" {
                                     f.file = Some(format!("AUR: {}", info.name));
@@ -855,8 +1104,146 @@ fn scan_installed_apps(state: &mut ScanState) {
     if state.is_cancelled() {
         return;
     }
-    // 2. Audit 3rd-party pacman repositories in /etc/pacman.conf (e.g., Chaotic-AUR, archlinuxcn)
-    state.set_phase("2/3 3. Parti Depolar & /etc/pacman.conf", 42, "/etc/pacman.conf");
+
+    // 2. Audit REAL installed files on disk belonging to foreign/AUR packages (`pacman -Ql` + mtree `pacman -Qkk`),
+    //    accelerated by ScanCache so subsequent scans stay fast while modified binaries are caught immediately.
+    let audit_pkgs: Vec<String> = foreign_pkgs
+        .iter()
+        .filter(|pkg| {
+            !state.settings.is_package_trusted(pkg)
+                && !crate::integration::hook::is_aurshield_self_package(pkg)
+        })
+        .cloned()
+        .collect();
+    if !audit_pkgs.is_empty() {
+        state.set_phase(
+            "2/4 Kurulu AUR Dosyaları & Bütünlük (pacman -Ql / -Qkk)",
+            28,
+            "pacman -Ql",
+        );
+        state
+            .locations
+            .push("pacman -Ql / -Qkk (Kurulu AUR Dosyaları)".to_string());
+
+        let mut scanned_pkg_paths: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+
+        // 2a. Check mtree integrity (`pacman -Qkk`) for modified files first
+        for chunk in audit_pkgs.chunks(30) {
+            if state.is_cancelled() || state.hit_file_limit() {
+                break;
+            }
+            let mut cmd = Command::new("pacman");
+            cmd.arg("-Qkk");
+            for pkg in chunk {
+                cmd.arg(pkg);
+            }
+            if let Ok(out) = cmd.output() {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                for (pkg, mod_path) in parse_pacman_qkk_modified_files(&combined) {
+                    if state.is_cancelled() || state.hit_file_limit() {
+                        break;
+                    }
+                    let p = PathBuf::from(&mod_path);
+                    if !p.is_file() || state.is_excluded(&p) {
+                        continue;
+                    }
+                    if scanned_pkg_paths.insert(p.clone()) {
+                        scan_single_file(state, &p);
+                    }
+                    // Alert if an installed executable/service/library under system dirs diverged from mtree
+                    if mod_path.starts_with("/usr/bin/")
+                        || mod_path.starts_with("/usr/lib/")
+                        || mod_path.starts_with("/opt/")
+                        || mod_path.starts_with("/etc/systemd/")
+                    {
+                        state.findings.push(Finding {
+                            rule_id: "AV009".to_string(),
+                            severity: Severity::Medium,
+                            category: Category::Integrity,
+                            title_tr: format!(
+                                "Kurulu AUR paket dosyası kurulum sonrası değiştirilmiş ({pkg}): {mod_path}"
+                            ),
+                            title_en: format!(
+                                "Installed AUR package file modified after installation ({pkg}): {mod_path}"
+                            ),
+                            explanation_tr: format!(
+                                "`pacman -Qkk` doğrulaması '{pkg}' paketine ait bu dosyanın kurulumdaki mtree bütünlük özetinden farklılaştığını gösterdi."
+                            ),
+                            explanation_en: format!(
+                                "`pacman -Qkk` detected that this file owned by '{pkg}' differs from its installed package mtree checksum/size."
+                            ),
+                            file: Some(mod_path),
+                            line: None,
+                            snippet: Some(format!("pacman -Qkk mismatch ({pkg})")),
+                            points: 20,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2b. Scan high-value installed AUR package files (`pacman -Ql`)
+        let total_chunks = audit_pkgs.chunks(40).len().max(1);
+        for (cidx, chunk) in audit_pkgs.chunks(40).enumerate() {
+            if state.is_cancelled() || state.hit_file_limit() {
+                break;
+            }
+            let pct = 32 + ((cidx * 24) / total_chunks) as u8;
+            state.set_phase(
+                "2/4 Kurulu AUR Dosyaları Taranıyor (pacman -Ql)",
+                pct,
+                chunk.first().map(String::as_str).unwrap_or("pacman -Ql"),
+            );
+            let mut cmd = Command::new("pacman");
+            cmd.arg("-Ql");
+            for pkg in chunk {
+                cmd.arg(pkg);
+            }
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        if state.is_cancelled() || state.hit_file_limit() {
+                            break;
+                        }
+                        let Some((_pkg, raw_path)) = line.split_once(' ') else {
+                            continue;
+                        };
+                        let raw_path = raw_path.trim();
+                        if raw_path.is_empty() || raw_path.ends_with('/') {
+                            continue;
+                        }
+                        let p = PathBuf::from(raw_path);
+                        if state.is_excluded(&p)
+                            || !is_high_value_installed_pkg_file(&p)
+                            || !scanned_pkg_paths.insert(p.clone())
+                        {
+                            continue;
+                        }
+                        if let Ok(meta) = fs::symlink_metadata(&p) {
+                            if meta.is_file() && !meta.file_type().is_symlink() {
+                                scan_single_file(state, &p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if state.is_cancelled() {
+        return;
+    }
+    // 3. Audit 3rd-party pacman repositories in /etc/pacman.conf (e.g., Chaotic-AUR, archlinuxcn)
+    state.set_phase(
+        "3/4 3. Parti Depolar & /etc/pacman.conf",
+        60,
+        "/etc/pacman.conf",
+    );
     let third_party = crate::integration::stores::load_third_party_repos();
     for repo in &third_party {
         if state.is_cancelled() {
@@ -915,8 +1302,9 @@ fn scan_installed_apps(state: &mut ScanState) {
     if state.is_cancelled() {
         return;
     }
-    // 3. Community app store caches (Pamac, Octopi, Bauh, Pikaur, Trizen, Aura, paru, yay, pacman)
-    //    + user local binaries, desktop shortcuts, and AppImage folders
+    // 4. Active user local binaries, desktop shortcuts, AppImages, and ONLY the active installed
+    //    AUR versions' PKGBUILD/.install (excluding obsolete historical archives in ~/.cache/paru|yay;
+    //    use `aurshield av cache` to audit full historical AUR build caches explicitly).
     let mut dirs_to_scan = vec![PathBuf::from("/usr/local/bin")];
     if let Ok(home) = env::var("HOME") {
         let h = PathBuf::from(home);
@@ -926,13 +1314,6 @@ fn scan_installed_apps(state: &mut ScanState) {
         dirs_to_scan.push(h.join("AppImages"));
         dirs_to_scan.push(h.join("Downloads"));
         dirs_to_scan.push(h.join("İndirilenler"));
-    }
-
-    for cache_dir in crate::integration::stores::all_store_cache_dirs() {
-        // Avoid scanning the entire /var/cache/pacman/pkg blindly unless small; store build dirs are scanned directly
-        if cache_dir != Path::new("/var/cache/pacman/pkg") {
-            dirs_to_scan.push(cache_dir);
-        }
     }
 
     let existing_dirs: Vec<PathBuf> = {
@@ -947,11 +1328,52 @@ fn scan_installed_apps(state: &mut ScanState) {
         if state.is_cancelled() {
             return;
         }
-        let pct = 50 + ((idx * 45) / total_dirs) as u8;
+        let pct = 66 + ((idx * 22) / total_dirs) as u8;
         let dir_str = dir.display().to_string();
-        state.set_phase("3/3 Mağaza Önbellekleri, İkililer & AppImage", pct, &dir_str);
+        state.set_phase("4/4 Kullanıcı İkilileri, Kısayollar & AppImage", pct, &dir_str);
         state.locations.push(dir_str);
         walk_and_scan_with_limit(state, &dir, 0, 3);
+    }
+
+    // Scan ONLY active installed AUR packages' PKGBUILD / *.install (and matching active version archive)
+    if !installed_aur_versions.is_empty() && !aur_cache_dirs.is_empty() {
+        state.set_phase(
+            "4/4 Aktif Kurulu AUR PKGBUILD Denetimi",
+            90,
+            "~/.cache/paru|yay (yalnızca aktif sürüm)",
+        );
+        for cache_base in &aur_cache_dirs {
+            for (pkg, active_ver) in &installed_aur_versions {
+                if state.is_cancelled() || state.hit_file_limit() {
+                    return;
+                }
+                if state.settings.is_package_trusted(pkg)
+                    || crate::integration::hook::is_aurshield_self_package(pkg)
+                {
+                    continue;
+                }
+                let pkg_dir = cache_base.join(pkg);
+                if !pkg_dir.is_dir() {
+                    continue;
+                }
+                if let Ok(entries) = fs::read_dir(&pkg_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        let is_recipe = fname == "PKGBUILD" || fname.ends_with(".install");
+                        let is_active_pkg_archive = !active_ver.is_empty()
+                            && is_supported_archive_name(fname)
+                            && fname.contains(active_ver.as_str());
+                        if is_recipe || is_active_pkg_archive {
+                            scan_single_file(state, &p);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1118,13 +1540,40 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
         return;
     }
 
+    let is_archive = is_supported_archive_name(fname);
+    let cache_eligible = is_archive || is_appimage || size >= 32 * 1024;
+    let mut served_from_cache = false;
+
+    // 0b. Persistent SHA-256 scan cache hit (for unchanged ELF binaries & archives;
+    //     invalidated automatically when rules/engine version changes).
+    if cache_eligible && !had_exact_sig {
+        if let Some(ref hash) = file_sha256 {
+            if let Some(cached) =
+                state
+                    .scan_cache
+                    .get_rebound(&state.scan_mode_key, hash, &display_path)
+            {
+                state.findings.extend(cached);
+                served_from_cache = true;
+            }
+        }
+    }
+
     // 1. Supported archives (.pkg.tar.zst, .tar.zst, .tar.gz, .tgz, .tar, .zip, .jar, .apk, .whl)
-    if is_supported_archive_name(fname) {
+    if served_from_cache {
+        // Findings already restored from verified SHA-256 scan cache
+    } else if is_archive {
         if let Ok((_entries, mut found)) =
             analyze_package_archive_for_sweep(path, &state.cancel_flag, file_sha256.is_some())
         {
             for f in &mut found {
-                f.file = Some(display_path.clone());
+                // Preserve exact inner archive path (`archive.pkg.tar.zst :: /usr/lib/...`)
+                f.file = Some(match f.file.as_deref() {
+                    Some(inner) if !inner.is_empty() && inner != display_path => {
+                        format!("{display_path} :: {inner}")
+                    }
+                    _ => display_path.clone(),
+                });
             }
             state.findings.extend(found);
         }
@@ -1312,6 +1761,18 @@ fn scan_single_file(state: &mut ScanState, path: &Path) {
                     }
                 }
             }
+        }
+    }
+
+    // Store result in persistent SHA-256 scan cache for archives & large binaries (skipped if cancelled mid-scan)
+    if cache_eligible && !served_from_cache && !had_exact_sig && !state.is_cancelled() {
+        if let Some(ref hash) = file_sha256 {
+            state.scan_cache.insert(
+                &state.scan_mode_key,
+                hash,
+                &display_path,
+                &state.findings[start_idx..],
+            );
         }
     }
 
@@ -1691,7 +2152,7 @@ mod tests {
     #[test]
     fn dev_shm_is_scannable_while_dev_pseudo_fs_is_excluded() {
         let cancel = Arc::new(AtomicBool::new(false));
-        let state = ScanState::new(AppSettings::default(), 100, cancel, |_| {});
+        let state = ScanState::new(AppSettings::default(), "test".to_string(), 100, cancel, |_| {});
         assert!(state.is_excluded(Path::new("/proc/1/status")));
         assert!(state.is_excluded(Path::new("/dev/mem")));
         assert!(!state.is_excluded(Path::new("/dev/shm")));

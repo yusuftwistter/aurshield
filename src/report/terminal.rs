@@ -80,31 +80,108 @@ pub fn print_report(report: &ScanReport, lang: Language) {
         return;
     }
 
-    let findings_header = match lang {
-        Language::Tr => format!("  Bulgular ({}):", report.findings.len()),
-        Language::En => format!("  Findings ({}):", report.findings.len()),
+    let mut cnt_crit = 0usize;
+    let mut cnt_high = 0usize;
+    let mut cnt_med = 0usize;
+    let mut cnt_low = 0usize;
+    let mut cnt_info = 0usize;
+    for f in &report.findings {
+        match f.severity {
+            Severity::Critical => cnt_crit += 1,
+            Severity::High => cnt_high += 1,
+            Severity::Medium => cnt_med += 1,
+            Severity::Low => cnt_low += 1,
+            Severity::Info => cnt_info += 1,
+        }
+    }
+    let breakdown = match lang {
+        Language::Tr => format!(
+            "  Dağılım: {cnt_crit} Kritik, {cnt_high} Yüksek, {cnt_med} Orta, {cnt_low} Düşük, {cnt_info} Bilgi"
+        ),
+        Language::En => format!(
+            "  Breakdown: {cnt_crit} Critical, {cnt_high} High, {cnt_med} Medium, {cnt_low} Low, {cnt_info} Info"
+        ),
     };
-    println!("{}", findings_header.bold());
+    println!("{}", breakdown.dimmed());
     println!();
 
-    for f in &report.findings {
-        let sev_badge = colorize_severity(f.severity, lang);
-        let loc = match (&f.file, f.line) {
-            (Some(file), Some(line)) => format!(" ({file}:{line})"),
-            (Some(file), None) => format!(" ({file})"),
-            _ => String::new(),
-        };
+    let main_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.severity != Severity::Info)
+        .collect();
+    let info_findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.severity == Severity::Info)
+        .collect();
 
-        println!(
-            "  {} [{}] {}{}",
-            sev_badge,
-            f.rule_id.dimmed(),
-            f.title(lang).bold(),
-            loc.dimmed()
-        );
-        println!("    {}", f.explanation(lang));
-        if let Some(ref snip) = f.snippet {
-            println!("    {} {}", "→".dimmed(), snip.italic().bright_black());
+    if !main_findings.is_empty() {
+        let findings_header = match lang {
+            Language::Tr => format!("  Bulgular ({}):", main_findings.len()),
+            Language::En => format!("  Findings ({}):", main_findings.len()),
+        };
+        println!("{}", findings_header.bold());
+        println!();
+
+        for f in main_findings {
+            let sev_badge = colorize_severity(f.severity, lang);
+            println!(
+                "  {} [{}] {}",
+                sev_badge,
+                f.rule_id.dimmed(),
+                f.title(lang).bold()
+            );
+            if let Some(ref file) = f.file {
+                let loc = match f.line {
+                    Some(line) => format!("{file}:{line}"),
+                    None => file.clone(),
+                };
+                let src_lbl = match lang {
+                    Language::Tr => "Kaynak",
+                    Language::En => "Source",
+                };
+                println!("    {} : {}", src_lbl.dimmed(), loc.cyan());
+            }
+            if let Some(ref snip) = f.snippet {
+                let ev_lbl = match lang {
+                    Language::Tr => "Kanıt ",
+                    Language::En => "Proof ",
+                };
+                println!("    {} : {}", ev_lbl.dimmed(), snip.italic().bright_black());
+            }
+            println!("    {}", f.explanation(lang));
+            println!();
+        }
+    }
+
+    if !info_findings.is_empty() {
+        let info_header = match lang {
+            Language::Tr => format!("  Bilgilendirme Notları / INFO ({}):", info_findings.len()),
+            Language::En => format!("  Informational Notes / INFO ({}):", info_findings.len()),
+        };
+        println!("{}", info_header.blue().bold());
+        for f in info_findings {
+            let sev_badge = colorize_severity(f.severity, lang);
+            let loc = match (&f.file, f.line) {
+                (Some(file), Some(line)) => format!(" ({file}:{line})"),
+                (Some(file), None) => format!(" ({file})"),
+                _ => String::new(),
+            };
+            println!(
+                "  {} [{}] {}{}",
+                sev_badge,
+                f.rule_id.dimmed(),
+                f.title(lang),
+                loc.dimmed()
+            );
+            if let Some(ref snip) = f.snippet {
+                let note_lbl = match lang {
+                    Language::Tr => "Not",
+                    Language::En => "Note",
+                };
+                println!("    {} : {}", note_lbl.dimmed(), snip.dimmed());
+            }
         }
         println!();
     }

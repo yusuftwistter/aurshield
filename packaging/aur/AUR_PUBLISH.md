@@ -56,7 +56,7 @@ makepkg -s --cleanbuild
 
 # AUR'a yayınla
 git add PKGBUILD .SRCINFO
-git commit -m "Initial upload: aurshield-bin 0.3.4"
+git commit -m "Initial upload: aurshield-bin 0.3.5"
 git push -u origin master
 ```
 
@@ -75,7 +75,7 @@ makepkg -s --cleanbuild
 
 # AUR'a yayınla
 git add PKGBUILD .SRCINFO
-git commit -m "Initial upload: aurshield 0.3.4"
+git commit -m "Initial upload: aurshield 0.3.5"
 git push -u origin master
 ```
 

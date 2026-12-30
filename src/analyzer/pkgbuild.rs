@@ -193,6 +193,13 @@ pub fn analyze_package_files(files: &BTreeMap<String, String>) -> (Option<Parsed
         }
     }
 
+    if files
+        .values()
+        .any(|c| crate::analyzer::rules::content_has_exfil_or_archive_signal(c))
+    {
+        crate::analyzer::rules::upgrade_archive_correlated_as004(&mut findings);
+    }
+
     (parsed_pkgbuild, findings)
 }
 

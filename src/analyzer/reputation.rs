@@ -3,6 +3,33 @@ use crate::model::{AurPackageInfo, Category, Finding, Severity};
 use chrono::Utc;
 
 pub fn analyze_reputation(info: &AurPackageInfo) -> Vec<Finding> {
+    analyze_reputation_with_pkgbuild(info, None)
+}
+
+fn inspect_bin_pkgbuild_trust(pkgbuild: &str) -> (bool, bool, bool) {
+    let lower = pkgbuild.to_ascii_lowercase();
+    let has_official_release = lower.contains("github.com/") && lower.contains("/releases/download/")
+        || lower.contains("gitlab.com/") && lower.contains("/releases/");
+    let has_skip_checksum = lower.contains("sha256sums=(")
+        && (lower.contains("'skip'") || lower.contains("\"skip\""))
+        || lower.contains("b2sums=(") && (lower.contains("'skip'") || lower.contains("\"skip\""));
+    let has_shortener = [
+        "bit.ly/",
+        "tinyurl.com/",
+        "t.co/",
+        "is.gd/",
+        "cutt.ly/",
+        "rb.gy/",
+    ]
+    .iter()
+    .any(|s| lower.contains(s));
+    (has_official_release, has_skip_checksum, has_shortener)
+}
+
+pub fn analyze_reputation_with_pkgbuild(
+    info: &AurPackageInfo,
+    pkgbuild: Option<&str>,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     let now = Utc::now().timestamp();
     let age_days = ((now - info.first_submitted).max(0)) / 86_400;
@@ -55,21 +82,87 @@ pub fn analyze_reputation(info: &AurPackageInfo) -> Vec<Finding> {
         });
     }
 
-    // 3. Prebuilt -bin package with very low trust (informational advisory)
+    // 3. Prebuilt -bin package with low community votes, enriched by PKGBUILD source verification
     if info.name.ends_with("-bin") && info.num_votes < 5 {
-        findings.push(Finding {
-            rule_id: "AS304".to_string(),
-            severity: Severity::Low,
-            category: Category::Reputation,
-            title_tr: "Düşük oylu önceden derlenmiş (-bin) paket".to_string(),
-            title_en: "Low-vote precompiled (-bin) package".to_string(),
-            explanation_tr: "-bin paketleri kaynak koddan derlenmez, doğrudan hazır ikili dosyaları kurar. Düşük topluluk oyuyla birleştiğinde kaynak URL'sinin resmi olduğundan emin olmak faydalıdır.".to_string(),
-            explanation_en: "-bin packages install precompiled binaries rather than building from source. With few votes, verifying the upstream source URL is recommended.".to_string(),
-            file: None,
-            line: None,
-            snippet: None,
-            points: 6,
-        });
+        if let Some(pb) = pkgbuild {
+            let (official_rel, has_skip, has_shortener) = inspect_bin_pkgbuild_trust(pb);
+            if has_skip || has_shortener {
+                findings.push(Finding {
+                    rule_id: "AS304".to_string(),
+                    severity: Severity::Medium,
+                    category: Category::Reputation,
+                    title_tr: format!(
+                        "Doğrulamasız / riskli kaynaklı düşük oylu -bin paket (oy: {})",
+                        info.num_votes
+                    ),
+                    title_en: format!(
+                        "Unverified or risky source in low-vote -bin package (votes: {})",
+                        info.num_votes
+                    ),
+                    explanation_tr: "Düşük oylu -bin paketi 'SKIP' checksum veya kısaltılmış/doğrulanmamış indirme adresi kullanıyor; kurulum öncesi PKGBUILD kaynağını inceleyin.".to_string(),
+                    explanation_en: "Low-vote -bin package uses SKIP checksums or a shortened URL; verify the PKGBUILD source before installing.".to_string(),
+                    file: None,
+                    line: None,
+                    snippet: Some(if has_shortener {
+                        "Kısa URL + düşük oylu -bin".to_string()
+                    } else {
+                        "sha256sums=('SKIP') + düşük oylu -bin".to_string()
+                    }),
+                    points: 16,
+                });
+            } else if official_rel {
+                findings.push(Finding {
+                    rule_id: "AS304".to_string(),
+                    severity: Severity::Info,
+                    category: Category::Reputation,
+                    title_tr: format!("Düşük oylu -bin paket (AUR: {})", info.name),
+                    title_en: format!("Low-vote -bin package (AUR: {})", info.name),
+                    explanation_tr: format!(
+                        "Resmi GitHub/GitLab Release + SHA256 doğrulamalı -bin paketi (oy: {}). Yalnızca bilgilendirme amaçlıdır.",
+                        info.num_votes
+                    ),
+                    explanation_en: format!(
+                        "Official GitHub/GitLab Release with verified SHA256 checksums (votes: {}). Informational only.",
+                        info.num_votes
+                    ),
+                    file: None,
+                    line: None,
+                    snippet: Some(format!(
+                        "Resmi GitHub/GitLab Release + SHA256 doğrulamalı (oy: {})",
+                        info.num_votes
+                    )),
+                    points: 0,
+                });
+            } else {
+                findings.push(Finding {
+                    rule_id: "AS304".to_string(),
+                    severity: Severity::Low,
+                    category: Category::Reputation,
+                    title_tr: "Düşük oylu önceden derlenmiş (-bin) paket".to_string(),
+                    title_en: "Low-vote precompiled (-bin) package".to_string(),
+                    explanation_tr: "-bin paketleri doğrudan hazır ikili dosyaları kurar. Düşük topluluk oyuyla birleştiğinde kaynak URL'sinin resmi olduğundan emin olmak faydalıdır.".to_string(),
+                    explanation_en: "-bin packages install precompiled binaries. With few votes, verifying the upstream source URL is recommended.".to_string(),
+                    file: None,
+                    line: None,
+                    snippet: Some(format!("AUR oy: {}", info.num_votes)),
+                    points: 6,
+                });
+            }
+        } else {
+            findings.push(Finding {
+                rule_id: "AS304".to_string(),
+                severity: Severity::Low,
+                category: Category::Reputation,
+                title_tr: "Düşük oylu önceden derlenmiş (-bin) paket".to_string(),
+                title_en: "Low-vote precompiled (-bin) package".to_string(),
+                explanation_tr: "-bin paketleri kaynak koddan derlenmez, doğrudan hazır ikili dosyaları kurar. Düşük topluluk oyuyla birleştiğinde kaynak URL'sinin resmi olduğundan emin olmak faydalıdır.".to_string(),
+                explanation_en: "-bin packages install precompiled binaries rather than building from source. With few votes, verifying the upstream source URL is recommended.".to_string(),
+                file: None,
+                line: None,
+                snippet: None,
+                points: 6,
+            });
+        }
     }
 
     // 4. Out of date notice
