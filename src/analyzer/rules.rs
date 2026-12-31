@@ -1039,6 +1039,197 @@ fn multiline_py_exec_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\b(exec|eval)\s*\(").unwrap())
 }
 
+fn extract_assigned_py_var(line: &str, call_marker: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let pos = lower.find(call_marker)?;
+    let lhs = line[..pos].trim().strip_suffix('=')?.trim();
+    let ident = lhs
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .next()?
+        .trim();
+    if ident.is_empty() {
+        None
+    } else {
+        Some(ident.to_ascii_lowercase())
+    }
+}
+
+fn is_devnull_or_restore_dup2(lower_line: &str) -> bool {
+    lower_line.contains("devnull")
+        || lower_line.contains("null_fd")
+        || lower_line.contains("saved_")
+        || lower_line.contains("orig_")
+        || lower_line.contains("old_stdin")
+        || lower_line.contains("old_stdout")
+        || lower_line.contains("old_stderr")
+}
+
+fn dup2_targets_stdio_fd(lower_line: &str) -> bool {
+    lower_line.contains(",0)")
+        || lower_line.contains(", 0)")
+        || lower_line.contains(",1)")
+        || lower_line.contains(", 1)")
+        || lower_line.contains(",2)")
+        || lower_line.contains(", 2)")
+        || lower_line.contains(",fd)")
+        || lower_line.contains(", fd)")
+        || lower_line.contains(",i)")
+        || lower_line.contains(", i)")
+}
+
+fn line_has_python_shell_exec(lower_line: &str) -> bool {
+    let has_shell_path = lower_line.contains("/bin/sh")
+        || lower_line.contains("/bin/bash")
+        || lower_line.contains("/bin/dash")
+        || lower_line.contains("/bin/zsh")
+        || lower_line.contains("sh -i")
+        || lower_line.contains("bash -i");
+    let has_exec_call = lower_line.contains("subprocess.")
+        || lower_line.contains("pty.spawn(")
+        || lower_line.contains("os.system(")
+        || lower_line.contains("os.popen(")
+        || lower_line.contains("os.exec");
+    (has_exec_call && has_shell_path)
+        || (lower_line.contains("subprocess.") && lower_line.contains("shell=true"))
+}
+
+fn format_correlated_evidence(parts: &[(usize, &str)]) -> String {
+    let mut deduped: Vec<(usize, &str)> = Vec::new();
+    for &(ln, text) in parts {
+        if !deduped.iter().any(|(existing_ln, _)| *existing_ln == ln) {
+            deduped.push((ln, text));
+        }
+    }
+    if deduped.len() == 1 {
+        return truncate_snippet(deduped[0].1);
+    }
+    let joined = deduped
+        .iter()
+        .map(|(ln, text)| format!("L{ln}: {}", text.trim()))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    truncate_snippet(&joined)
+}
+
+/// Detects genuine Python socket reverse shells within a single function / 20-line local window.
+/// Excludes Unix-domain IPC sockets (`AF_UNIX`, e.g. Discord Rich Presence) and unrelated
+/// `/dev/null` stdin redirections (`os.dup2(devnull.fileno(), 0)`), and always returns real
+/// matched line numbers + real source code snippets.
+fn detect_py_revshell_hit(active_lines: &[(&str, usize)]) -> Option<(usize, String)> {
+    for (idx, (sock_line_str, sock_line_no)) in active_lines.iter().enumerate() {
+        if sock_line_str.len() > 1200 {
+            continue;
+        }
+        let lower_sock = sock_line_str.to_ascii_lowercase();
+        let is_socket_ctor = lower_sock.contains("socket.socket(");
+        let is_create_conn = lower_sock.contains("socket.create_connection(");
+        if !is_socket_ctor && !is_create_conn {
+            continue;
+        }
+        // Unix-domain IPC sockets (Discord IPC, Wayland, D-Bus, X11) are never network reverse shells.
+        if lower_sock.contains("af_unix") {
+            continue;
+        }
+
+        let sock_var = if is_socket_ctor {
+            extract_assigned_py_var(sock_line_str, "socket.socket(")
+        } else {
+            extract_assigned_py_var(sock_line_str, "socket.create_connection(")
+        };
+
+        let win_end = (idx + 20).min(active_lines.len());
+        let mut has_connect = is_create_conn || lower_sock.contains(".connect(");
+        let mut has_recv = lower_sock.contains(".recv(");
+        let mut sock_dup2_hit: Option<(usize, &str)> = None;
+        let mut dup2_count = 0usize;
+        let mut shell_hit: Option<(usize, &str)> = None;
+
+        for (w_idx, (w_str, w_no)) in active_lines[idx..win_end].iter().enumerate() {
+            if w_str.len() > 1200 {
+                continue;
+            }
+            let wl = w_str.to_ascii_lowercase();
+            // Do not correlate across unrelated Python function/class definitions
+            if w_idx > 0
+                && (wl.starts_with("def ")
+                    || wl.starts_with("async def ")
+                    || wl.starts_with("class "))
+            {
+                break;
+            }
+            if wl.contains(".connect(") {
+                has_connect = true;
+            }
+            if wl.contains(".recv(") {
+                has_recv = true;
+            }
+            if (wl.contains("os.dup2(") || wl.contains("dup2("))
+                && !is_devnull_or_restore_dup2(&wl)
+                && dup2_targets_stdio_fd(&wl)
+            {
+                let binds_sock = match sock_var.as_deref() {
+                    Some(var) => {
+                        wl.contains(&format!("{var}.fileno()"))
+                            || wl.contains(&format!("({var},"))
+                    }
+                    None => wl.contains(".fileno()"),
+                };
+                if binds_sock {
+                    dup2_count += 1;
+                    if sock_dup2_hit.is_none() {
+                        sock_dup2_hit = Some((*w_no, *w_str));
+                    }
+                }
+            }
+            if line_has_python_shell_exec(&wl) && shell_hit.is_none() {
+                shell_hit = Some((*w_no, *w_str));
+            }
+        }
+
+        // Pattern 1: Socket fd duplicated to stdin/stdout/stderr + shell execution (or multi-fd connect)
+        if let Some((dup_no, dup_str)) = sock_dup2_hit {
+            if let Some((sh_no, sh_str)) = shell_hit {
+                let evidence = format_correlated_evidence(&[
+                    (*sock_line_no, *sock_line_str),
+                    (dup_no, dup_str),
+                    (sh_no, sh_str),
+                ]);
+                return Some((dup_no, evidence));
+            }
+            if dup2_count >= 2 && has_connect {
+                let evidence = format_correlated_evidence(&[
+                    (*sock_line_no, *sock_line_str),
+                    (dup_no, dup_str),
+                ]);
+                return Some((dup_no, evidence));
+            }
+        }
+
+        // Pattern 2: Network socket `.connect(...)` + shell spawn (`/bin/sh`, `/bin/bash`, `pty.spawn`)
+        // or `subprocess(..., shell=True)` fed by `.recv(...)` within the same local window.
+        if has_connect {
+            if let Some((sh_no, sh_str)) = shell_hit {
+                let sh_lower = sh_str.to_ascii_lowercase();
+                let explicit_shell_bin = sh_lower.contains("/bin/sh")
+                    || sh_lower.contains("/bin/bash")
+                    || sh_lower.contains("/bin/dash")
+                    || sh_lower.contains("/bin/zsh")
+                    || sh_lower.contains("sh -i")
+                    || sh_lower.contains("bash -i")
+                    || sh_lower.contains("pty.spawn(");
+                if explicit_shell_bin || has_recv {
+                    let evidence = format_correlated_evidence(&[
+                        (*sock_line_no, *sock_line_str),
+                        (sh_no, sh_str),
+                    ]);
+                    return Some((sh_no, evidence));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn scan_multiline_behaviors(
     filename: &str,
     normalized: &str,
@@ -1133,13 +1324,10 @@ fn scan_multiline_behaviors(
     }
 
     // AS018 (multi-line): Python reverse shell, tightly coupled/chained Python obfuscated exec,
-    // or Node.js obfuscated child_process RCE (requires tight 6-line locality so large Python apps
-    // with unrelated `base64` and `exec` imports never false-positive).
+    // or Node.js obfuscated child_process RCE (requires tight function/line locality and always
+    // emits the actual matched source line(s) as evidence — never fabricated hardcoded strings).
     if !has_rule("AS018", findings) {
-        let py_revshell = lower.contains("socket.socket")
-            && (lower.contains("os.dup2")
-                || (lower.contains("subprocess.")
-                    && (lower.contains("/bin/sh") || lower.contains("/bin/bash"))));
+        let py_revshell_hit = detect_py_revshell_hit(&active_lines);
 
         // Direct chained call or tight 6-line locality window
         let mut py_obf_exec_hit: Option<(usize, String)> = None;
@@ -1200,20 +1388,20 @@ fn scan_multiline_behaviors(
             }
         }
 
-        if py_revshell || py_obf_exec_hit.is_some() || node_obf_rce_hit.is_some() {
-            let (detail, hit_line, snip) = if py_revshell {
-                ("Python socket + shell reverse shell", None, "socket.socket + /bin/sh".to_string())
-            } else if let Some((ln, sn)) = py_obf_exec_hit {
-                ("Python obfuscated/remote exec loader", Some(ln), sn)
-            } else if let Some((ln, sn)) = node_obf_rce_hit {
-                ("Node.js obfuscated child_process execution", Some(ln), sn)
-            } else {
-                ("Node.js obfuscated child_process execution", None, "child_process + base64".to_string())
-            };
+        let is_revshell = py_revshell_hit.is_some();
+        let chosen = if let Some((ln, sn)) = py_revshell_hit {
+            Some(("Python socket + shell reverse shell", ln, sn))
+        } else if let Some((ln, sn)) = py_obf_exec_hit {
+            Some(("Python obfuscated/remote exec loader", ln, sn))
+        } else {
+            node_obf_rce_hit.map(|(ln, sn)| ("Node.js obfuscated child_process execution", ln, sn))
+        };
+
+        if let Some((detail, hit_line, snip)) = chosen {
             findings.push(Finding {
                 rule_id: "AS018".to_string(),
                 severity: Severity::Critical,
-                category: if py_revshell {
+                category: if is_revshell {
                     Category::ReverseShell
                 } else {
                     Category::Obfuscation
@@ -1225,7 +1413,7 @@ fn scan_multiline_behaviors(
                 explanation_en: "File contains a multi-line reverse shell, remote/decoded Python exec loader, or obfuscated Node.js child_process execution chain."
                     .to_string(),
                 file: Some(filename.to_string()),
-                line: hit_line,
+                line: Some(hit_line),
                 snippet: Some(snip),
                 points: 60,
             });

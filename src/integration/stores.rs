@@ -56,6 +56,10 @@ const OFFICIAL_REPOS: &[&str] = &[
     "cachyos-znver4",
     "cachyos-core-znver4",
     "cachyos-extra-znver4",
+    "cachyos-testing",
+    "cachyos-testing-v3",
+    "cachyos-testing-v4",
+    "cachyos-testing-znver4",
     // SteamOS (Arch-based)
     "jupiter-main",
     "holo-main",
@@ -195,7 +199,46 @@ pub fn load_third_party_repos() -> Vec<ThirdPartyRepo> {
         .unwrap_or_default()
 }
 
-fn is_official_repo(name: &str) -> bool {
+pub fn is_official_repo(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     OFFICIAL_REPOS.iter().any(|&r| r == lower)
+}
+
+/// Returns the set of lowercased repository names in `pacman.conf` where `SigLevel`
+/// explicitly disables cryptographic signature checks (`Never` or `TrustAll`).
+pub fn repos_with_disabled_signatures(pacman_conf: &str) -> std::collections::HashSet<String> {
+    let mut disabled = std::collections::HashSet::new();
+    let mut current_repo: Option<String> = None;
+
+    for raw_line in pacman_conf.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            if name == "options" || name.is_empty() {
+                current_repo = None;
+            } else {
+                current_repo = Some(name);
+            }
+        } else if let Some(ref repo) = current_repo {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("SigLevel") {
+                    let lower = v.trim().to_ascii_lowercase();
+                    if lower.contains("never") || lower.contains("trustall") {
+                        disabled.insert(repo.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    disabled
+}
+
+pub fn load_repos_with_disabled_signatures() -> std::collections::HashSet<String> {
+    fs::read_to_string("/etc/pacman.conf")
+        .map(|content| repos_with_disabled_signatures(&content))
+        .unwrap_or_default()
 }

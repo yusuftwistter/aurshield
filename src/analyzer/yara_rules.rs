@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BUILTIN_YARA_RULES: &str = include_str!("../../rules/arch_linux_threats.yar");
-pub const BUILTIN_RULES_VERSION: u32 = 6;
+pub const BUILTIN_RULES_VERSION: u32 = 7;
 
 #[derive(Debug, Clone)]
 pub enum YaraPatternKind {
