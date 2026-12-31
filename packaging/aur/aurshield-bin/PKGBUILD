@@ -20,7 +20,7 @@ provides=('aurshield' 'aurshield-gui')
 conflicts=('aurshield' 'aurshield-git' 'aurshield-gui-git')
 options=('!strip' '!debug')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/aurshield-$pkgver-x86_64-linux.tar.gz")
-sha256sums_x86_64=('5e1cb759c6e400cbf011cc699224da328b47c8d29e1121dea0ae1b2cbde828df')
+sha256sums_x86_64=('3ff2a983fbd66206f6fb778b6f407ca5f12a33b779fe0877639136b85bc8f850')
 
 package() {
   cd "$srcdir/aurshield-$pkgver-x86_64-linux"
